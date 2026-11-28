@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import re
 
-from ..skills import day, desktop, info, mail, memory, notes, order, system, timers
+from ..skills import day, desktop, info, mail, memory, notes, system, timers
 from ..skills import knowledge
+from ..skills import telegram
 from .router import intent
 
 INTENTS = [
+    # Telegram выше широких команд: текст сообщения может содержать «погода», «таймер» и т. п.
+    intent("telegram", r".+", telegram.entry, guard=telegram.is_request),
     # ---------- управление ----------
     intent("silence", r"^(замолчи|молчи|тихо|хватит|стоп|отставить|прекрати|тише уже)$", system.silence),
     intent("sleep", r"(^|\s)(спи|усни|отбой|спокойной ночи|режим ожидания|отдыхай)(\s|$)", system.sleep),
@@ -53,18 +56,9 @@ INTENTS = [
 
     # ---------- память ----------
     intent("memory-list", r"(что ты (обо мне|про меня) знаешь|что ты помнишь обо мне|что ты запомнил)", memory.what_you_know),
-    intent("default-shop", r"(мой|основной|любимый) магазин( по умолчанию)?\s*(—|-|это|:)?\s*(.+)",
-           lambda c, m, t: memory.set_default_shop(c, _Group2(m.group(4)), t)),
     intent("memory-forget", r"^(забудь|удали из памяти|не помни)\s+(?!заметк)(.+)", memory.forget,
            guard=lambda t: "заметк" not in t),
     intent("memory-remember", r"^(запомни|запомни что|запомни,)\s*,?\s*(?:что\s+)?(.+)", memory.remember),
-
-    # ---------- заказ ----------
-    intent("order-cart", r"(что (сейчас |у меня )?в корзине|покажи корзину|прочитай корзину|состав заказа)", order.cart),
-    intent("order-repeat", r"(повтори (прошлый|последний) заказ|закажи как в прошлый раз|то же что в прошлый раз)",
-           order.repeat_last),
-    intent("order-cancel", r"(отмени заказ|очисти корзину|отмени корзину)", order.cancel),
-    intent("order", r"\b(закажи|заказать|оформи заказ|закажем|доставь)\b", order.start),
 
     # ---------- почта ----------
     intent("mail-undo", r"(отмени|верни) (последнюю )?сортировку", mail.undo),

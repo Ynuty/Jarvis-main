@@ -30,6 +30,7 @@ class ToolResult:
     log: str | None = None
     data: Any = None
     ok: bool = True
+    private: bool = False
 
 
 @dataclass
@@ -40,6 +41,7 @@ class Reply:
     silent: bool = False
     intent: str = ""
     data: dict | None = None
+    private: bool = False
 
     @staticmethod
     def of(v: "str | Reply | ToolResult | None", intent: str = "") -> "Reply":
@@ -49,7 +51,8 @@ class Reply:
             v.intent = v.intent or intent
             return v
         if isinstance(v, ToolResult):
-            return Reply(say=v.say, log=v.log, intent=intent, data=v.data if isinstance(v.data, dict) else None)
+            return Reply(say=v.say, log=v.log, intent=intent, data=v.data if isinstance(v.data, dict) else None,
+                         private=v.private)
         return Reply(say=v, log=v, intent=intent)
 
 
@@ -66,6 +69,7 @@ class Tool:
     explicit_re: str | None = None
     summary: Callable[[Any], str] | None = None
     llm: bool = True
+    sensitive: bool = False
 
     def describe(self) -> str:
         """Строка для системного промпта модели."""
@@ -97,11 +101,11 @@ TOOLS: dict[str, Tool] = {}
 
 def tool(name: str, *, skill: str, title: str, risk: Risk, args: type[BaseModel] | None = None,
          description: str = "", network: bool = False, explicit_re: str | None = None,
-         summary: Callable[[Any], str] | None = None, llm: bool = True):
+         summary: Callable[[Any], str] | None = None, llm: bool = True, sensitive: bool = False):
     def deco(fn):
         TOOLS[name] = Tool(name=name, skill=skill, title=title, description=description or title,
                            risk=risk, fn=fn, args=args, network=network, explicit_re=explicit_re,
-                           summary=summary, llm=llm)
+                           summary=summary, llm=llm, sensitive=sensitive)
         return fn
     return deco
 

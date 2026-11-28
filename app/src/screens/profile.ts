@@ -1,6 +1,5 @@
 /* ============================================================
    Профиль: имя и обращение, аватар, город и часовой пояс,
-   адреса доставки, магазин по умолчанию, избранное;
    смена PIN, вход по фразе, экспорт и «удалить все мои данные».
    ============================================================ */
 
@@ -8,9 +7,55 @@ import { api, setToken, shell } from "../api";
 import { app } from "../state";
 import { field, h, toast } from "../ui";
 
+const ZONES: [string, string][] = [
+  ["Europe/Kaliningrad", "Калининград"], ["Europe/Moscow", "Москва"], ["Europe/Samara", "Самара"],
+  ["Asia/Yekaterinburg", "Екатеринбург"], ["Asia/Omsk", "Омск"], ["Asia/Novosibirsk", "Новосибирск"],
+  ["Asia/Barnaul", "Барнаул"], ["Asia/Krasnoyarsk", "Красноярск"], ["Asia/Irkutsk", "Иркутск"],
+  ["Asia/Yakutsk", "Якутск"], ["Asia/Vladivostok", "Владивосток"], ["Asia/Magadan", "Магадан"],
+  ["Asia/Sakhalin", "Сахалин"], ["Asia/Kamchatka", "Камчатка"], ["Europe/Minsk", "Минск"],
+  ["Europe/Kyiv", "Киев"], ["Asia/Almaty", "Алматы"], ["Asia/Tashkent", "Ташкент"],
+  ["Asia/Tbilisi", "Тбилиси"], ["Asia/Yerevan", "Ереван"], ["Asia/Baku", "Баку"],
+  ["Europe/London", "Лондон"], ["Europe/Berlin", "Берлин"], ["Europe/Paris", "Париж"],
+  ["Europe/Istanbul", "Стамбул"], ["Asia/Dubai", "Дубай"], ["Asia/Shanghai", "Шанхай"],
+  ["Asia/Tokyo", "Токио"], ["America/New_York", "Нью-Йорк"], ["America/Los_Angeles", "Лос-Анджелес"],
+  ["UTC", "UTC"],
+];
+
+function zonePicker(current: string, onPick: (id: string) => void): HTMLElement {
+  const known = ZONES.some(([id]) => id === current);
+  const options: [string, string][] = known ? ZONES : [[current, current], ...ZONES];
+  const labelOf = (id: string) => {
+    const hit = options.find(([z]) => z === id);
+    return hit ? `${hit[1]} — ${hit[0]}` : id;
+  };
+  const input = h("input", { class: "input", value: labelOf(current), autocomplete: "off" }) as HTMLInputElement;
+  const list = h("ul", { class: "combo__list", hidden: true });
+  let picked = current;
+  const render = (q: string) => {
+    const needle = q.trim().toLowerCase();
+    const rows = options.filter(([id, title]) => !needle || id.toLowerCase().includes(needle) || title.toLowerCase().includes(needle));
+    list.replaceChildren(...rows.map(([id, title]) => h("li", null, h("button", {
+      type: "button", "aria-selected": id === picked ? "true" : "false", on: { click: () => choose(id, title) },
+    }, `${title} — ${id}`))));
+  };
+  const choose = (id: string, title: string) => {
+    picked = id;
+    input.value = `${title} — ${id}`;
+    list.hidden = true;
+    onPick(id);
+  };
+  input.addEventListener("focus", () => { list.hidden = false; render(""); });
+  input.addEventListener("input", () => { list.hidden = false; render(input.value); });
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") { list.hidden = true; input.value = labelOf(picked); } });
+  const box = h("div", { class: "combo" }, input, list);
+  document.addEventListener("pointerdown", (e) => {
+    if (!box.contains(e.target as Node)) list.hidden = true;
+  });
+  return box;
+}
+
 export async function profileView(onLogout: () => void): Promise<HTMLElement> {
   const { settings: s } = await api("/api/settings");
-  const cart = await api("/api/cart");
   const put = (body: object) => api("/api/settings", { method: "PUT", body }).then(() => toast("Сохранено")).catch((e) => toast(e.message, true));
 
   const inp = (key: string, ph = "") => {
@@ -20,22 +65,6 @@ export async function profileView(onLogout: () => void): Promise<HTMLElement> {
   };
   const avatar = h("input", { class: "input", maxlength: 2, value: s.avatar || "", placeholder: "🙂 или буквы" }) as HTMLInputElement;
   avatar.onchange = () => void put({ avatar: avatar.value.trim() });
-
-  const shop = h("select", { class: "input" }, h("option", { value: "" }, "— не выбран —"),
-    cart.shops.map((x: any) => h("option", { value: x.id, selected: x.id === s.default_shop }, x.title))) as HTMLSelectElement;
-  shop.onchange = () => void put({ default_shop: shop.value });
-
-  const listEditor = (key: string, title: string, ph: string) => {
-    const items: string[] = [...(s[key] || [])];
-    const ul = h("ul", { class: "list" });
-    const input = h("input", { class: "input grow", placeholder: ph }) as HTMLInputElement;
-    const render = () => ul.replaceChildren(...items.map((it, i) => h("li", null, h("span", null, it),
-      h("button", { class: "btn btn--sm btn--ghost", type: "button", on: { click: () => { items.splice(i, 1); void put({ [key]: items }); render(); } } }, "×"))));
-    render();
-    return h("div", { class: "card" }, h("h3", null, title), ul,
-      h("form", { class: "row", on: { submit: (e: Event) => { e.preventDefault(); if (!input.value.trim()) return; items.push(input.value.trim()); input.value = ""; void put({ [key]: items }); render(); } } },
-        input, h("button", { class: "btn btn--sm", type: "submit" }, "Добавить")));
-  };
 
   // смена PIN
   const oldS = h("input", { class: "input", type: "password" }) as HTMLInputElement;
@@ -50,10 +79,9 @@ export async function profileView(onLogout: () => void): Promise<HTMLElement> {
     h("div", { class: "cols" },
       h("div", { class: "card bracket" }, h("h3", null, "Вы"),
         field("Как обращаться", inp("address_as", "сэр")), field("Аватар", avatar),
-        field("Город (для погоды)", inp("city", "Москва")), field("Часовой пояс", inp("timezone", "Europe/Moscow")),
-        field("Магазин по умолчанию", shop)),
-      listEditor("addresses", "Адреса доставки", "ул. Ленина, 1, кв. 5"),
-      listEditor("favorites", "Избранные позиции", "молоко 3,2% «Простоквашино»"),
+        field("Город (для погоды)", inp("city", "Москва")),
+        field("Часовой пояс", zonePicker(s.timezone || "Europe/Moscow", (id) => void put({ timezone: id })),
+          "Время, дата и задачи считаются в этом поясе. Летнее время учитывается само.")),
       h("div", { class: "card" }, h("h3", null, "Вход"),
         field("Текущий PIN или пароль", oldS), field("Новый", newS), field("Тип", kind),
         h("button", { class: "btn", type: "button", on: { click: async () => {
@@ -75,7 +103,7 @@ export async function profileView(onLogout: () => void): Promise<HTMLElement> {
             else { const a = h("a", { href: URL.createObjectURL(new Blob([data])), download: name }); a.click(); }
           } catch (e: any) { toast(e.message, true); }
         } } }, "Экспортировать"),
-        h("p", { class: "muted" }, "«Удалить все мои данные» стирает профиль, память, историю, журнал, корзину, документы и пароли почты из хранилища Windows. Отменить нельзя."),
+        h("p", { class: "muted" }, "«Удалить все мои данные» стирает профиль, память, историю, журнал, документы и пароли почты из хранилища Windows. Отменить нельзя."),
         field("Подтвердите PIN или паролем", wipePass),
         h("button", { class: "btn btn--danger", type: "button", on: { click: async () => {
           if (!confirm("Удалить профиль и все данные без возможности восстановления?")) return;

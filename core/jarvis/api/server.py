@@ -1,7 +1,7 @@
 """
 ============================================================
  API ядра: FastAPI на 127.0.0.1.
-   REST  — профили, вход, настройки, память, журнал, день, корзина,
+   REST  — профили, вход, настройки, память, журнал, день,
            почта, документы, мастер первого запуска, экспорт/импорт.
    WS    — /ws: события в реальном времени, аудио микрофона (PCM16
            16 кГц моно, бинарные кадры) и озвучка (WAV, бинарные кадры).
@@ -29,7 +29,6 @@ from ..db import get_db, loads
 from ..engines import engines, hw_detect
 from ..session import Session
 from ..skills import TOOLS, day as day_skill, knowledge, mail as mail_skill, memory as memory_skill
-from ..skills import order as order_skill
 
 log = logging.getLogger("jarvis.api")
 app = FastAPI(title="J.A.R.V.I.S. core", version=__version__, docs_url=None, redoc_url=None)
@@ -79,6 +78,9 @@ def err(e: Exception, code: int = 400):
     raise HTTPException(code, str(e)) from None
 
 
+from ..skills.telegram import stop_telegram  # noqa: E402
+
+
 # ---------- служебное ----------
 
 @app.get("/api/health")
@@ -98,6 +100,12 @@ async def startup():
     engines.load_voice(Settings(db, last["profile_id"]).all() if last else dict(config.DEFAULT_SETTINGS))
     from ..skills import desktop
     asyncio.create_task(asyncio.to_thread(desktop.app_index))     # индекс программ — заранее, в фоне
+
+
+@app.on_event("shutdown")
+async def shutdown_telegram():
+    for s in sessions.values():
+        await stop_telegram(s)
 
 
 # ---------- профили и вход ----------
@@ -159,8 +167,15 @@ def login_phrase(p: PhraseLogin):
 
 
 @app.post("/api/logout")
-def logout(authorization: str = Header("")):
-    auth.logout(authorization.removeprefix("Bearer ").strip())
+async def logout(authorization: str = Header("")):
+    token = authorization.removeprefix("Bearer ").strip()
+    try:
+        t = auth.check(token)
+        if s := sessions.get(t.profile_id):
+            await stop_telegram(s)
+    except auth.AuthError:
+        pass
+    auth.logout(token)
     return {"ok": True}
 
 
@@ -201,6 +216,7 @@ async def wipe(p: Confirm, t: auth.Token = Depends(me)):
     s = sessions.pop(t.profile_id, None)
     if s:
         s.clear_timers()
+        await stop_telegram(s)
     auth.wipe_profile(db, t.profile_id)
     return {"ok": True}
 
@@ -231,8 +247,7 @@ async def import_profile(file: UploadFile = File(...), password: str = Form(...)
 
 # ---------- настройки ----------
 
-SAFE_KEYS = set(config.DEFAULT_SETTINGS) | {"system_prompt", "wizard_done", "disabled_tools", "order_automation",
-                                            "avatar"}
+SAFE_KEYS = set(config.DEFAULT_SETTINGS) | {"system_prompt", "wizard_done", "disabled_tools", "avatar"}
 
 
 @app.get("/api/settings")
@@ -249,6 +264,11 @@ async def put_settings(values: dict[str, Any], t: auth.Token = Depends(me)):
     bad = [k for k in values if k not in SAFE_KEYS]
     if bad:
         raise HTTPException(400, "неизвестные ключи: " + ", ".join(bad))
+    if "telegram_dry_run" in values:
+        if type(values["telegram_dry_run"]) is not bool:
+            raise HTTPException(400, "telegram_dry_run должен быть true или false")
+        if values["telegram_dry_run"] != bool(s.settings.get("telegram_dry_run", False)):
+            await stop_telegram(s)
     s.settings.update(values)
     if "listen_mode" in values:
         s.mode = values["listen_mode"]
@@ -325,9 +345,10 @@ def journal_list(limit: int = 200, skill: str | None = None, t: auth.Token = Dep
 @app.get("/api/day")
 def day(ts: float | None = None, t: auth.Token = Depends(me)):
     db = get_db()
-    a, b = day_skill.day_bounds(ts)
+    tz = session_for(t).settings.get("timezone", "Europe/Moscow")
+    a, b = day_skill.day_bounds(ts, tz)
     done = [e for e in journal.recent(db, t.profile_id, 300, since=a) if e["status"] == "done" and e["ts"] < b]
-    return {"start": a, "tasks": day_skill.tasks_for_day(db, t.profile_id, ts), "done": done}
+    return {"start": a, "tasks": day_skill.tasks_for_day(db, t.profile_id, ts, tz), "done": done}
 
 
 class TaskIn(BaseModel):
@@ -342,7 +363,9 @@ async def task_add(p: TaskIn, t: auth.Token = Depends(me)):
     from ..skills.base import Ctx
     args = p.model_dump()
     if p.due_at is None and not p.when:            # «созвон в 15:00» → название + время
-        args["title"], args["due_at"] = day_skill.parse_when(p.title)
+        from ..clock import now_in
+        args["title"], args["due_at"] = day_skill.parse_when(
+            p.title, now_in(s.settings.get("timezone", "Europe/Moscow")))
         args["title"] = args["title"] or p.title
     r = await s.call_tool(Ctx(s, user_text="добавь задачу"), "task.add", args, origin="rule")
     return {"ok": r.ok, "say": r.say}
@@ -388,41 +411,6 @@ def notes(t: auth.Token = Depends(me)):
 def note_del(nid: int, t: auth.Token = Depends(me)):
     get_db().run("DELETE FROM notes WHERE id=? AND profile_id=?", (nid, t.profile_id))
     return {"ok": True}
-
-
-# ---------- корзина и заказы ----------
-
-@app.get("/api/cart")
-def cart(t: auth.Token = Depends(me)):
-    db = get_db()
-    r = db.one("SELECT * FROM carts WHERE profile_id=?", (t.profile_id,))
-    orders = [dict(o) | {"items": loads(o["items"], [])} for o in
-              db.q("SELECT * FROM orders WHERE profile_id=? ORDER BY id DESC LIMIT 50", (t.profile_id,))]
-    shops = [{"id": s.id, "title": s.title, "kind": s.kind} for s in order_skill.SHOPS]
-    return {"cart": {"shop": r["shop"], "items": loads(r["items"], [])} if r else None, "orders": orders, "shops": shops}
-
-
-class CartIn(BaseModel):
-    shop: str
-    items: list[dict]
-
-
-@app.put("/api/cart")
-def cart_put(p: CartIn, t: auth.Token = Depends(me)):
-    s = session_for(t)
-    from ..skills.base import Ctx
-    ctx = Ctx(s)
-    order_skill.save_cart(ctx, order_skill.shop_by_id(p.shop),
-                          [order_skill.Item(**{k: i[k] for k in ("name", "qty", "unit") if k in i}) for i in p.items])
-    return {"ok": True}
-
-
-@app.post("/api/cart/checkout")
-async def cart_checkout(t: auth.Token = Depends(me)):
-    s = session_for(t)
-    from ..skills.base import Ctx
-    r = await s.call_tool(Ctx(s, user_text="оформи заказ"), "order.checkout", {}, origin="rule")
-    return {"ok": r.ok, "say": r.say}
 
 
 # ---------- почта ----------
@@ -541,8 +529,9 @@ async def setup_check(t: auth.Token = Depends(me)):
     alive = await engines.ollama.alive()
     models = await engines.ollama.models() if alive else []
     wroot = config.MODELS / "whisper"
-    whisper = sorted({p.name.split("--")[-1].replace("faster-whisper-", "") for p in wroot.glob("models--*")}) \
-        if wroot.exists() else []
+    # модель есть, только если докачан model.bin: оборванная загрузка оставляет пустую папку models--*
+    whisper = sorted({p.name.split("--")[-1].replace("faster-whisper-", "") for p in wroot.glob("models--*")
+                      if any(p.glob("snapshots/*/model.bin"))}) if wroot.exists() else []
     return {"hw": hw_detect(), "ollama": alive, "llm_models": models, "whisper_models": whisper,
             "voices": {v: piper_paths(v)[0].exists() for v in PIPER_VOICES}, "engines": engines.status,
             "settings": s.settings.all()}
@@ -669,11 +658,7 @@ async def handle_ws(s: Session, m: dict) -> None:
     elif kind == "confirm":
         s.resolve_confirm(str(m.get("id")), bool(m.get("ok")))
     elif kind == "stop":
-        await s.shut_up()
-        if s.turn and not s.turn.done():
-            s.turn.cancel()
-        s.busy = False
-        await s.idle()
+        await s.interrupt()
     elif kind == "mic":
         if m.get("on"):
             s.mic_start()

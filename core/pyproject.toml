@@ -20,12 +20,13 @@ dependencies = [
   "uiautomation>=2.0.20; sys_platform == 'win32'",
   "pypdf>=6.21.1",
   "python-multipart>=0.0.32",
+  "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
 # Whisper на видеокарте NVIDIA (cuBLAS + cuDNN 9 для CTranslate2)
 cuda = ["nvidia-cublas-cu12>=12.4", "nvidia-cudnn-cu12>=9.1,<10"]
-# Этап 2 заказов: автоматизация браузера
+# Playwright для smoke-проверки Telegram (scripts/smoke_telegram.py)
 browser = ["playwright>=1.47"]
 # Дообучение (LoRA) — тяжёлое, ставится отдельно
 finetune = ["peft>=0.12", "transformers>=4.44", "datasets>=2.20", "trl>=0.10", "torch>=2.3"]

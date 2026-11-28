@@ -45,7 +45,8 @@ log = logging.getLogger("jarvis.session")
 OPEN_WINDOW = 12.0                      # сек после ответа слушаем без имени
 WAKE = re.compile(r"(^|\s)(джарвис\w*|джарвиз|джарвес|джарис|джарв|джарви|jarvis|джервис|жарвис|чарвис|джаврис|"
                   r"дарвис|гарвис|джарвейс|джарвас|джавис|джавес|джявис|жавис|джаавис)(\s|,|$)")
-BARGE = re.compile(r"(стоп|хватит|замолчи|тихо|джарвис|отмена)")
+# Слово остановки только в начале фразы. «напиши слово стоп» — обычный запрос.
+_STOP_WORDS = ("тише уже", "замолчи", "остановись", "отставить", "прекрати", "хватит", "молчи", "тихо", "стоп", "отмена")
 
 MISS = [
     "Не уверен, что понял, сэр. Скажите «что ты умеешь» — покажу список команд.",
@@ -64,6 +65,32 @@ def strip_wake(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip(" ,")
 
 
+def split_stop(cmd: str) -> tuple[bool, str]:
+    """«стоп» → остановить. «хватит, лучше подбрось монету» → остановить и выполнить хвост.
+    Слово остановки в середине фразы командой не считается."""
+    cmd = cmd.strip()
+    for word in _STOP_WORDS:
+        if cmd == word:
+            return True, ""
+        if not cmd.startswith(word):
+            continue
+        rest = cmd[len(word):]
+        if rest and rest[0] not in " ,.!;:—-":
+            continue
+        rest = re.sub(r"^[\s,.:;!\-—]+", "", rest)
+        rest = re.sub(r"^(лучше|а|ну|тогда|теперь|пожалуйста)\s+", "", rest).strip(" ,.")
+        return True, rest
+    return False, ""
+
+
+def _swallow_task(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc:
+        log.debug("прерванный ход: %s", exc)
+
+
 @dataclass
 class Pending:
     id: str
@@ -71,6 +98,9 @@ class Pending:
     risk: str
     future: asyncio.Future
     event_id: int = 0
+    accept_yes: Callable[[str], bool] = is_yes
+    accept_no: Callable[[str], bool] = is_no
+    private: bool = False
 
 
 @dataclass
@@ -83,7 +113,7 @@ class Timer:
 
 
 class Flow:
-    """Многошаговый сценарий навыка (корзина, план сортировки почты)."""
+    """Многошаговый сценарий навыка (план сортировки почты)."""
     name = "flow"
     ttl = 180.0
 
@@ -135,6 +165,7 @@ class Session:
         self.speaker: asyncio.Task | None = None
         self.turn: asyncio.Task | None = None
         self.segmenter: Segmenter | None = None
+        self.voice_confirmation_id: str | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.extras: dict[str, Any] = {}   # состояние навыков (последний план почты и т. п.)
 
@@ -224,7 +255,7 @@ class Session:
     async def _speak_one(self) -> None:
         if True:
             gen, text = await self.say_q.get()
-            log.info("озвучка: %r (gen %s/%s, окон %s, tts %s)", text[:60], gen, self.kill.generation,
+            log.info("озвучка: %s символов (gen %s/%s, окон %s, tts %s)", len(text), gen, self.kill.generation,
                      len(self.sinks), engines.tts.engine if engines.tts else None)
             if not self.kill.alive(gen) or not self.sinks:
                 return
@@ -263,9 +294,11 @@ class Session:
                 self.open_until = time.time() + OPEN_WINDOW
             await self.idle()
 
-    async def shut_up(self) -> None:
+    async def shut_up(self, *, cancel_flow: bool = True) -> None:
         """Тишина и аварийная остановка: обрывает речь, ожидание подтверждения, сценарии."""
         self.kill.trip()
+        if cancel_flow and self.flow and hasattr(self.flow, "cancel"):
+            self.flow.cancel()
         while not self.say_q.empty():
             self.say_q.get_nowait()
         self.speaking = False
@@ -299,6 +332,8 @@ class Session:
             self.loop.create_task(coro)
 
     def _on_speech_start(self) -> None:
+        # «Да», произнесённое до новой карточки, не должно подтверждать новый черновик.
+        self.voice_confirmation_id = self.pending.id if self.pending else None
         if not self.speaking and not self.busy and not self.sleeping:
             self._spawn(self.set_state("listen"))
 
@@ -316,9 +351,9 @@ class Session:
             await self.emit({"type": "heard", "text": text, "final": False})
 
     def _on_segment(self, audio: np.ndarray) -> None:
-        self._spawn(self._segment(audio))
+        self._spawn(self._segment(audio, confirmation_id=self.voice_confirmation_id))
 
-    async def _segment(self, audio: np.ndarray) -> None:
+    async def _segment(self, audio: np.ndarray, confirmation_id: str | None = None) -> None:
         stt = engines.stt
         if not stt or not stt.ready:
             return
@@ -327,11 +362,20 @@ class Session:
         text, took = await asyncio.to_thread(stt.transcribe, audio, self.hotwords(), echo_guard)
         if not text:
             return
-        if echo_guard:
-            # Пока говорим — принимаем только перебивание, остальное считаем эхом.
-            if not BARGE.search(norm(text)):
+        if self.pending and self.pending.private and self.pending.accept_yes(text):
+            if confirmation_id != self.pending.id:
                 return
-            await self.shut_up()
+        if echo_guard:
+            # Пока говорим — принимаем остановку, обращение или отмену Telegram.
+            # Остальное считаем эхом. «стоп» в середине фразы перебиванием не является.
+            from .skills.telegram import confirm_no
+            heard = norm(text)
+            cmd_guess = strip_wake(heard) if has_wake(heard) else heard
+            stop, _rest = split_stop(cmd_guess)
+            telegram_cancel = getattr(self.flow, "name", "") == "telegram" and confirm_no(heard)
+            if not stop and not has_wake(heard) and not telegram_cancel:
+                return
+            await self.shut_up(cancel_flow=True)
         self.stats.last_latency["stt"] = round(took, 2)
         self.stats.heard += 1
         await self.emit({"type": "heard", "text": text, "final": True})
@@ -390,31 +434,56 @@ class Session:
 
         # Ответ на карточку подтверждения — не новый ход.
         if self.pending and not self.pending.future.done():
-            if is_yes(cmd) or is_no(cmd):
-                self.pending.future.set_result(is_yes(cmd))
+            if self.pending.accept_yes(cmd) or self.pending.accept_no(cmd):
+                self.pending.future.set_result(self.pending.accept_yes(cmd))
                 return
-            self.pending.future.set_result(False)  # новая команда отменяет ожидание
+            # Сначала гасим поколение и снимаем карточку. Ждущий ход увидит
+            # устаревшее подтверждение и не разберёт сценарий: черновик
+            # останется, следующая фраза сможет его поправить.
+            self.kill.trip()
+            self.pending.future.set_result(False)
+            self.pending = None
         await self.emit({"type": "beep", "name": "ack"})
         await self._start_turn(cmd, raw, t0)
 
+    def _drop_turn(self) -> None:
+        """Отменяет текущий ход и не ждёт его: поздний результат отсечёт номер поколения."""
+        old = self.turn
+        self.turn = None
+        if old and not old.done():
+            old.cancel()
+            old.add_done_callback(_swallow_task)
+
+    async def interrupt(self) -> None:
+        """Кнопка «Стоп», Esc и голосовая остановка. Напоминания не трогает."""
+        t1 = time.perf_counter()
+        await self.shut_up()
+        self._drop_turn()
+        self.flow = None
+        self.busy = False
+        self.stats.last_latency["stop"] = round(time.perf_counter() - t1, 3)
+        await self.idle()
+
     async def _start_turn(self, cmd: str, raw: str, t0: float) -> None:
-        # «стоп» обрабатываем мгновенно, не дожидаясь текущего хода
-        if re.fullmatch(r"(замолчи|молчи|тихо|хватит|стоп|отставить|прекрати|тише уже|отмена)", cmd):
-            await self.shut_up()
-            if self.turn and not self.turn.done():
-                self.turn.cancel()
+        # Остановка не ждёт очередь и модель. Хвост после «хватит» — уже новая команда.
+        stop, rest = split_stop(cmd)
+        if stop or self.speaking or not self.say_q.empty() or (self.turn and not self.turn.done()):
+            await self.shut_up(cancel_flow=stop)
+            self._drop_turn()
+            self.stats.last_latency["stop"] = round(time.perf_counter() - t0, 3)
+        if stop:
             self.flow = None
-            await self.log_line("Джарвис", "Тишина.", "jarvis")
-            self.busy = False
-            await self.idle()
-            return
-        if self.turn and not self.turn.done():
-            await self.shut_up()
-            self.turn.cancel()
+            if not rest:
+                await self.log_line("Джарвис", "Тишина.", "jarvis")
+                self.busy = False
+                await self.idle()
+                return
+            cmd, raw = rest, rest
         self.turn = asyncio.create_task(self.run(cmd, raw, t0))
 
     async def run(self, text: str, raw: str = "", t0: float | None = None) -> Reply:
         t0 = t0 or time.perf_counter()
+        gen = self.kill.generation
         self.busy = True
         await self.set_state("think")
         ctx = Ctx(self, user_text=text, raw_text=raw or text)
@@ -422,6 +491,8 @@ class Session:
         try:
             if self.flow:
                 if self.flow.expired:
+                    if hasattr(self.flow, "cancel"):
+                        self.flow.cancel()
                     self.flow = None
                 else:
                     r = await self.flow.handle(ctx, text)
@@ -434,13 +505,19 @@ class Session:
             if reply is None:
                 reply = await self._llm_turn(ctx, text, t0)
         except asyncio.CancelledError:
-            self.busy = False
+            if self.kill.alive(gen):
+                self.busy = False
             raise
         except Exception as e:  # noqa: BLE001
-            log.exception("ход упал")
+            if ctx.extras.get("private"):
+                log.warning("приватный ход: %s", type(e).__name__)
+            else:
+                log.exception("ход упал")
             reply = Reply(say="Сбой при выполнении, сэр. Подробности в журнале.", intent="error")
             journal.log(self.db, self.profile_id, skill="core", tool="turn", status="failed",
-                        result=repr(e), summary="Сбой обработки реплики")
+                        result=type(e).__name__ if ctx.extras.get("private") else repr(e), summary="Сбой обработки реплики")
+        if not self.kill.alive(gen):
+            return Reply(silent=True, intent="cancelled")
         self.busy = False
 
         if reply.intent and reply.intent not in ("unknown", "error"):
@@ -453,13 +530,14 @@ class Session:
                                 data=reply.data, latency=self.stats.last_latency.get("turn"))
         if not reply.silent and reply.intent != "llm-streamed":
             self.speak(reply.say)
+        reply.private = reply.private or bool(ctx.extras.get("private"))
         self._remember(text, reply)
         if not self.speaking and self.say_q.empty():
             await self.idle()
         return reply
 
     def _remember(self, text: str, reply: Reply) -> None:
-        if reply.silent or not reply.say:
+        if reply.silent or not reply.say or reply.private:
             return
         now = time.time()
         self.db.run("INSERT INTO messages(profile_id, ts, role, text) VALUES (?,?,?,?)",
@@ -541,11 +619,13 @@ class Session:
     async def call_tool(self, ctx: Ctx, name: str, args: dict, *, origin: str = "rule",
                         llm_confirm: bool = False, preconfirmed: bool = False) -> ToolResult:
         """
-        preconfirmed — пользователь уже сказал «да» в сценарии навыка (корзина, план почты).
+        preconfirmed — пользователь уже сказал «да» в сценарии навыка (план почты).
         Действует только для external и только для внутренних вызовов: danger и предложения
         модели всегда идут через карточку подтверждения.
         """
         t = TOOLS.get(name)
+        if t and t.sensitive:
+            ctx.extras["private"] = True
         disabled = set(self.settings.get("disabled_tools", []) or [])
         dec = check(t, ctx.user_text, untrusted=ctx.untrusted, disabled=disabled, origin=origin)
         if t is None:
@@ -556,7 +636,7 @@ class Session:
             return ToolResult(say=f"Не хватает данных: {validation_message(e)}.", ok=False)
         summary = t.human(parsed)
         logged = t.risk != Risk.READ or t.network
-        dump = parsed.model_dump() if parsed is not None else {}
+        dump = parsed.model_dump() if parsed is not None and not t.sensitive else {}
         if not dec.allow:
             journal.log(self.db, self.profile_id, skill=t.skill, tool=t.name, args=dump, risk=t.risk.value,
                         status="denied", result=dec.reason, summary=summary, source=origin)
@@ -585,17 +665,25 @@ class Session:
         gen = self.kill.generation
         try:
             res = await invoke(t, ctx, parsed)
-        except Exception as e:  # noqa: BLE001
-            log.exception("инструмент %s", name)
+        except asyncio.CancelledError:
             if ev:
-                journal.update(self.db, ev, "failed", repr(e))
+                journal.update(self.db, ev, "cancelled", "операция прервана")
+                await self._event_changed()
+            raise
+        except Exception as e:  # noqa: BLE001
+            if t.sensitive:
+                log.warning("инструмент %s: %s", name, type(e).__name__)
+            else:
+                log.exception("инструмент %s", name)
+            if ev:
+                journal.update(self.db, ev, "failed", type(e).__name__ if t.sensitive else repr(e))
                 await self._event_changed()
             return ToolResult(say="Сбой при выполнении, сэр. Причина в журнале.", ok=False)
         if ev:
             status = "done" if res.ok else "failed"
             if not self.kill.alive(gen):
                 status = "cancelled"
-            journal.update(self.db, ev, status, (res.log or res.say or "")[:500])
+            journal.update(self.db, ev, status, ("операция " + status if t.sensitive else (res.log or res.say or ""))[:500])
             await self._event_changed()
         return res
 
@@ -603,14 +691,17 @@ class Session:
         await self.emit({"type": "journal"})
 
     async def ask_confirm(self, title: str, risk: str, event_id: int = 0, details: str = "",
-                          timeout: float = 90.0) -> bool:
+                          timeout: float = 90.0, *, accept_yes=is_yes, accept_no=is_no,
+                          private: bool = False) -> bool:
         """Карточка «Подтвердить / Отмена» + голосовой вопрос. Ждём ответ."""
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        p = Pending(id=uuid.uuid4().hex[:10], title=title, risk=risk, future=fut, event_id=event_id)
+        p = Pending(id=uuid.uuid4().hex[:10], title=title, risk=risk, future=fut, event_id=event_id,
+                    accept_yes=accept_yes, accept_no=accept_no, private=private)
         self.pending = p
         self.open_until = time.time() + timeout
         await self.emit({"type": "confirm", "id": p.id, "title": title, "risk": risk, "details": details})
-        question = f"{title}. Подтверждаете?" if risk != "danger" else f"Внимание: {title}. Это необратимо. Подтверждаете?"
+        question = title if title.endswith("?") else (f"{title}. Подтверждаете?" if risk != "danger"
+                    else f"Внимание: {title}. Это необратимо. Подтверждаете?")
         self.speak(question)
         await self.log_line("Джарвис", question, "jarvis", confirm=p.id)
         was_busy = self.busy
@@ -621,7 +712,8 @@ class Session:
         except asyncio.TimeoutError:
             ok = False
         finally:
-            self.pending = None
+            if self.pending is p:
+                self.pending = None
             self.busy = was_busy
             await self.emit({"type": "confirm_done", "id": p.id})
         if ok:

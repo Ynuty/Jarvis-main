@@ -10,6 +10,7 @@ import * as AudioKit from "../audio";
 import { applyAccent } from "../state";
 import { field, h, RISK_TITLE, toast } from "../ui";
 import { playSample } from "./wizard";
+import { telegramSettings } from "./telegram";
 
 export async function settingsView(onWizard: () => void): Promise<HTMLElement> {
   const [{ settings: s, tools }, check] = await Promise.all([api("/api/settings"), api("/api/setup/check")]);
@@ -64,6 +65,7 @@ export async function settingsView(onWizard: () => void): Promise<HTMLElement> {
     h("div", { class: "page__head" }, h("h1", { class: "page__title" }, "Настройки"),
       h("button", { class: "btn btn--ghost", type: "button", on: { click: onWizard } }, "Мастер первого запуска")),
     h("div", { class: "cols" },
+      await telegramSettings(),
       h("div", { class: "card bracket" }, h("h3", null, "Модели"),
         field("Профиль железа", select("hw_profile", [["lite", "Лёгкий"], ["standard", "Стандартный"], ["max", "Максимальный"]])),
         field("Нейросеть (Ollama)", select("llm_model", llmOpts), "Скачать другую: мастер первого запуска или «ollama pull имя» в терминале."),
@@ -85,10 +87,9 @@ export async function settingsView(onWizard: () => void): Promise<HTMLElement> {
         field("Горячая клавиша вызова (глобальная)", hotkey, "Формат Electron: Control+Alt+J, CommandOrControl+Shift+Space"),
         check_("autostart", "Запускать вместе с Windows", (v) => void shell?.setAutostart(v)),
         field("Акцентный цвет", accent),
-        check_("order_automation", "Заказы: собирать корзину в браузере автоматически (этап 2, видимое окно)"),
         h("p", { class: "muted" }, "Клавиши в окне: пробел — слушать, Esc — тишина и отмена, «/» — ввод, Ctrl+D — шторка «День».")),
       h("div", { class: "card" }, h("h3", null, "Приватность"),
-        h("p", { class: "muted" }, "Речь, нейросеть, память и почта обрабатываются на этом компьютере. В сеть — только по вашей явной просьбе: погода, справка, «найди в сети», почтовый сервер, сайт магазина. Телеметрии нет."),
+        h("p", { class: "muted" }, "Речь, нейросеть, память и почта обрабатываются на этом компьютере. В сеть — только по вашей явной просьбе: погода, справка, «найди в сети», почтовый сервер. Телеметрии нет."),
         check_("collect_dataset", "Собирать мои диалоги для дообучения модели (хранятся локально)"),
         h("div", { class: "row" },
           h("button", { class: "btn btn--ghost", type: "button", on: { click: async () => {

@@ -6,7 +6,7 @@ import { dateTime, h, RISK_TITLE, STATUS_TITLE } from "../ui";
 export async function journalView(): Promise<HTMLElement> {
   const root = h("div", { class: "page" });
   const filter = h("select", { class: "input", style: { width: "200px" } },
-    [["", "Все навыки"], ["desktop", "Рабочий стол"], ["day", "День"], ["order", "Заказы"], ["mail", "Почта"],
+    [["", "Все навыки"], ["desktop", "Рабочий стол"], ["day", "День"], ["mail", "Почта"],
      ["notes", "Заметки"], ["memory", "Память"], ["info", "Справка и сеть"], ["timers", "Таймеры"], ["system", "Система"]]
       .map(([v, t]) => h("option", { value: v }, t))) as HTMLSelectElement;
   const body = h("tbody");

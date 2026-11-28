@@ -84,10 +84,6 @@ class RememberArgs(BaseModel):
       description="запомнить устойчивый факт о пользователе", summary=lambda a: f"Запомнил: «{a.fact[:60]}»")
 def t_remember(ctx: Ctx, a: RememberArgs) -> ToolResult:
     upsert(ctx.db, ctx.profile_id, a.fact, guess_category(a.fact))
-    if m := re.search(r"(?:мой|мой любимый) магазин\s*[—-]?\s*(.+)", a.fact.lower()):
-        from .order import match_shop
-        if shop := match_shop(m.group(1)):
-            ctx.session.settings.set("default_shop", shop.id)
     return ToolResult(say="Запомнил, сэр.")
 
 
@@ -138,16 +134,6 @@ async def forget(ctx: Ctx, m, text):
 async def what_you_know(ctx: Ctx, m, text):
     r = await ctx.call("memory.list")
     return Reply(say=r.say, log=r.log)
-
-
-async def set_default_shop(ctx: Ctx, m, text):
-    from .order import match_shop
-    shop = match_shop(m.group(2))
-    if not shop:
-        return "Такого магазина нет в каталоге, сэр."
-    ctx.session.settings.set("default_shop", shop.id)
-    upsert(ctx.db, ctx.profile_id, f"Мой магазин по умолчанию — {shop.title}", "покупки")
-    return f"Запомнил: ваш магазин — {shop.title}."
 
 
 # ---------- фоновая работа после ответа LLM ----------

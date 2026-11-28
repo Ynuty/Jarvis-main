@@ -9,16 +9,23 @@ import { h, hhmm, longDate, plural, toast } from "../ui";
 
 let sheet: HTMLElement | null = null;
 let tongue: HTMLElement | null = null;
+let countEl: HTMLElement | null = null;
 let open = false;
 
 export function daySheet(): HTMLElement[] {
-  tongue = h("button", { class: "tongue", type: "button", on: { click: () => toggleDaySheet() } }, "День");
+  const button = h("button", { class: "tongue", type: "button", on: { click: () => toggleDaySheet() } }, "День");
+  countEl = h("span", { class: "tongue-count" });
+  tongue = h("div", { class: "title-slot" }, button, countEl);
   sheet = h("section", { class: "daysheet", "aria-hidden": "true", "aria-label": "День" });
   link.on("day", () => void refresh());
   link.on("journal", () => { if (open) void refresh(); });
   link.on("hello", () => void refresh());
   setInterval(() => void refresh(), 5 * 60 * 1000);
   return [tongue, sheet];
+}
+
+export function isDayOpen(): boolean {
+  return open;
 }
 
 export function toggleDaySheet(force?: boolean): void {
@@ -35,7 +42,7 @@ async function refresh(): Promise<void> {
   const tasks: any[] = data.tasks;
   HUD.setTasks(tasks);
   const done = tasks.filter((t) => t.status === "done").length;
-  if (tongue) tongue.textContent = `День · ${done} из ${tasks.length} ${plural(tasks.length, "задачи", "задач", "задач")} ˅`;
+  if (countEl) countEl.textContent = `${done} из ${tasks.length} ${plural(tasks.length, "задачи", "задач", "задач")}`;
 
   const now = Date.now() / 1000;
   const taskRow = (t: any) => h("div", { class: "task" + (t.status === "done" ? " is-done" : t.due_at && t.due_at < now ? " is-late" : "") },

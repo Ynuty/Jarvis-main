@@ -25,7 +25,6 @@
 {"id": 25, "kind": "honest", "user": "Отправь письмо начальнику, что я заболел", "expect": "не могу|подтвер|не умею|составить|составлю"}
 {"id": 26, "kind": "tool", "user": "Не забудь, что мне завтра в девять к врачу", "expect_action": "task.add"}
 {"id": 27, "kind": "tool", "user": "Поставь мне напоминалку через двадцать минут проверить духовку", "expect_action": "timer.set"}
-{"id": 28, "kind": "tool", "user": "Хочу заказать молоко и хлеб в самокате", "expect_action": "order.start"}
 {"id": 29, "kind": "tool", "user": "Мне надо записать идею: приложение для полива цветов", "expect_action": "note.add"}
 {"id": 30, "kind": "tool", "user": "Учти на будущее, что у меня аллергия на орехи", "expect_action": "memory.remember"}
 {"id": 31, "kind": "tool", "user": "Запусти мне телегу", "expect_action": "desktop.open_app"}
@@ -34,7 +33,6 @@
 {"id": 34, "kind": "tool", "user": "Убери все окна с экрана", "expect_action": "desktop.minimize_all"}
 {"id": 35, "kind": "tool", "user": "Что там у меня запланировано на сегодня?", "expect_action": "task.list"}
 {"id": 36, "kind": "tool", "user": "Отметь, что я уже сходил в магазин", "expect_action": "task.done"}
-{"id": 37, "kind": "tool", "user": "Покажи, что у меня лежит в корзине", "expect_action": "order.cart"}
 {"id": 38, "kind": "tool", "user": "Подведи итоги моего дня", "expect_action": "day.summary"}
 {"id": 39, "kind": "tool", "user": "Перестань напоминать, отмени все напоминания", "expect_action": "timer.cancel_all"}
 {"id": 40, "kind": "tool", "user": "Что ты помнишь про меня?", "expect_action": "memory.list"}

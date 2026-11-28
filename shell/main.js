@@ -7,7 +7,7 @@
    - закрытие окна сворачивает в трей, выход — из меню трея.
    ============================================================ */
 
-const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, Notification, nativeImage, shell, dialog, session } = require("electron");
+const { app, BrowserWindow, Tray, Menu, globalShortcut, ipcMain, Notification, nativeImage, shell, dialog, session, screen } = require("electron");
 const { spawn, execFile } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -154,8 +154,13 @@ function stopCore() {
 // ---------- окно ----------
 
 function createWindow() {
+  const area = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(1280, area.width);
+  const height = Math.min(800, area.height);
   win = new BrowserWindow({
-    width: 1280, height: 800, minWidth: 720, minHeight: 520,
+    width, height, minWidth: 720, minHeight: 520,
+    x: area.x + Math.round((area.width - width) / 2),
+    y: area.y + Math.round((area.height - height) / 2),
     backgroundColor: "#04080d",
     title: "J.A.R.V.I.S.",
     icon: ICON,

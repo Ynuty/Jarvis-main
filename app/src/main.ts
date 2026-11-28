@@ -17,7 +17,6 @@ import "./styles/app.css";
 import { api, getToken, link, setToken, shell, waitCore } from "./api";
 import { app, applyAccent } from "./state";
 import { h, hhmmss, toast } from "./ui";
-import { cartView } from "./screens/cart";
 import { daySheet } from "./screens/daysheet";
 import { gate, type LoginResult } from "./screens/gate";
 import { journalView } from "./screens/journal";
@@ -30,7 +29,7 @@ import { wizard } from "./screens/wizard";
 
 const root = document.getElementById("root")!;
 const ROUTES: [string, string][] = [
-  ["hud", "Джарвис"], ["profile", "Профиль"], ["memory", "Память"], ["cart", "Корзина"],
+  ["hud", "Джарвис"], ["profile", "Профиль"], ["memory", "Память"],
   ["mail", "Почта"], ["journal", "Журнал"], ["settings", "Настройки"],
 ];
 let wired = false;
@@ -116,7 +115,6 @@ async function enter(): Promise<void> {
     try {
       const view = id === "profile" ? await profileView(logout)
         : id === "memory" ? await memoryView()
-        : id === "cart" ? await cartView()
         : id === "mail" ? await mailView()
         : id === "journal" ? await journalView()
         : await settingsView(() => root.replaceChildren(wizard(() => void enter())));
@@ -138,7 +136,8 @@ async function enter(): Promise<void> {
   link.on("hello", () => autoListen());
 }
 
-function logout(): void {
+async function logout(): Promise<void> {
+  try { await api("/api/logout", { method: "POST" }); } catch { /* ядро могло перезапуститься */ }
   setToken("");
   app.profile = null;
   link.close();

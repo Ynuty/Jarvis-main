@@ -26,7 +26,7 @@ from .db import DB
 
 ph = PasswordHasher()  # argon2id по умолчанию
 
-PROFILE_TABLES = ["settings", "events", "messages", "summaries", "memory", "notes", "tasks", "carts", "orders",
+PROFILE_TABLES = ["settings", "events", "messages", "summaries", "memory", "notes", "tasks",
                   "mail_accounts", "mail_moves", "rag_docs", "dataset"]
 
 

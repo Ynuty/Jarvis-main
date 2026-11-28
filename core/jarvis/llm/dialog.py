@@ -114,8 +114,9 @@ def load_system_prompt(override: str | None = None) -> str:
 
 
 def render_system(settings: dict, *, allow_tools: bool = True) -> str:
-    now = time.localtime()
-    now_s = f"{DAYS[now.tm_wday]}, {now.tm_mday} {MONTHS[now.tm_mon - 1]} {now.tm_year}, {now.tm_hour:02d}:{now.tm_min:02d}"
+    from ..clock import now_in
+    now = now_in(settings.get("timezone", "Europe/Moscow"))
+    now_s = f"{DAYS[now.weekday()]}, {now.day} {MONTHS[now.month - 1]} {now.year}, {now.hour:02d}:{now.minute:02d}"
     tools = "\n".join(t.describe() for t in tools_for_llm()) if allow_tools else "(инструменты недоступны в этом режиме)"
     tpl = load_system_prompt(settings.get("system_prompt"))
     return tpl.format(address=settings.get("address_as", "сэр"), tools=tools, now=now_s,

@@ -76,12 +76,10 @@ DEFAULT_SETTINGS: dict = {
     "accent": "#5ad9ff",
     "hotkey_global": "Control+Alt+J",
     "autostart": False,
-    "default_shop": "",
-    "addresses": [],
-    "favorites": [],
     "mail_rules": [],
     "collect_dataset": False,
     "web_search": True,             # инструмент есть, но вызывается только по явной просьбе
+    "telegram_dry_run": False,      # офлайн-тест с вымышленными контактами, без сети
 }
 
 

@@ -10,12 +10,12 @@ from __future__ import annotations
 import html
 import random
 import re
-import time
 from urllib.parse import quote, unquote
 
 import httpx
 from pydantic import BaseModel, Field
 
+from ..clock import now_in
 from ..security import Risk
 from ..text.ru import DAYS, MONTHS, calc, num, part_of_day, plural, to_expr, words2num
 from .base import Ctx, Reply, ToolResult, tool
@@ -31,15 +31,15 @@ def _http(timeout: float = 8.0) -> httpx.AsyncClient:
 # ---------- время ----------
 
 def now_time(ctx: Ctx, m, text) -> str:
-    t = time.localtime()
-    h, mi = t.tm_hour, t.tm_min
+    t = now_in(ctx.setting("timezone", "Europe/Moscow"))
+    h, mi = t.hour, t.minute
     return f"Сейчас {h} {plural(h, 'час', 'часа', 'часов')} " + (
         f"{mi} {plural(mi, 'минута', 'минуты', 'минут')}." if mi else "ровно.")
 
 
 def now_date(ctx: Ctx, m, text) -> str:
-    t = time.localtime()
-    return f"Сегодня {DAYS[t.tm_wday]}, {t.tm_mday} {MONTHS[t.tm_mon - 1]} {t.tm_year} года."
+    t = now_in(ctx.setting("timezone", "Europe/Moscow"))
+    return f"Сегодня {DAYS[t.weekday()]}, {t.day} {MONTHS[t.month - 1]} {t.year} года."
 
 
 # ---------- погода ----------
@@ -281,7 +281,7 @@ def who(ctx, m, text):
 
 def greet(ctx, m, text):
     name = ctx.setting("address_as", "сэр")
-    return f"{part_of_day(time.localtime().tm_hour)}, {name}. " + random.choice(
+    return f"{part_of_day(now_in(ctx.setting('timezone', 'Europe/Moscow')).hour)}, {name}. " + random.choice(
         ["Чем могу помочь?", "Я в вашем распоряжении.", "Слушаю вас."])
 
 

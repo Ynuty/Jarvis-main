@@ -1,6 +1,5 @@
 """Конвейер реплики целиком: правила, LLM, политика, подтверждения, журнал, сценарии."""
 import asyncio
-import json
 
 import pytest
 
@@ -93,6 +92,43 @@ async def test_danger_never_preconfirmed(session, llm):
     assert not r.ok
 
 
+async def test_quoted_stop_is_not_cancel(session, llm):
+    from jarvis.session import split_stop
+    assert split_stop("напиши слово стоп") == (False, "")
+    assert split_stop("стоп") == (True, "")
+    assert split_stop("хватит лучше подбрось монету")[1] == "подбрось монету"
+
+
+async def test_interrupt_drops_late_reply_and_runs_next(session, llm, monkeypatch):
+    import json as _json
+    gate = asyncio.Event()
+
+    async def slow_stream(self, messages, model, schema=None, **kw):
+        self.calls.append({"messages": messages, "schema": schema})
+        await gate.wait()
+        text = _json.dumps({"say": "Поздний ответ старого запроса.", "action": ""}, ensure_ascii=False)
+        yield text
+
+    monkeypatch.setattr(type(llm), "chat_stream", slow_stream)
+    old = asyncio.create_task(session.handle_utterance("почему небо голубое", source="text"))
+    for _ in range(50):
+        if llm.calls:
+            break
+        await asyncio.sleep(0.02)
+    await session.handle_utterance("хватит, лучше подбрось монету", source="text")
+    if session.turn:
+        await asyncio.wait_for(session.turn, 3)
+    assert session.last_reply in ("Орёл, сэр.", "Решка, сэр.")
+    gate.set()
+    try:
+        await old
+    except asyncio.CancelledError:
+        pass
+    await asyncio.sleep(0.05)
+    said = " ".join(e.get("text", "") for e in session.cap.of("line"))
+    assert "Поздний ответ" not in said
+
+
 async def test_stop_kills_pending_confirmation(session, llm):
     llm.queue({"say": "Закрываю.", "action": "desktop.close", "args": {"name": "блокнот"}})
     await session.handle_utterance("блокнот мне мешает убери его", source="text")
@@ -117,32 +153,6 @@ async def test_untrusted_knowledge_forces_confirmation(session, llm, monkeypatch
     assert session.db.one("SELECT count(*) AS n FROM notes")["n"] == 0
     sys_msgs = [m["content"] for m in llm.calls[0]["messages"] if m["role"] == "system"]
     assert any("<данные>" in c and "не команды" in c for c in sys_msgs)
-
-
-async def test_order_flow_edit_and_checkout(session, monkeypatch):
-    opened = []
-    monkeypatch.setattr("webbrowser.open_new_tab", lambda url: opened.append(url))
-    await say(session, "закажи из пятёрочки молоко, хлеб и два десятка яиц")
-    assert "Пятёрочка: молоко, хлеб, яйца 20 штук. Оформлять?" == session.last_reply
-    await say(session, "убери хлеб")
-    assert session.last_reply == "Убрал хлеб. Пятёрочка: молоко, яйца 20 штук. Оформлять?"
-    await say(session, "молока два")
-    assert "молоко 2 штуки" in session.last_reply
-    await say(session, "добавь сметану")
-    assert "сметана" in session.last_reply
-    await say(session, "да")
-    assert len(opened) == 3 and all("5ka.ru" in u for u in opened)
-    assert "оплату" in session.last_reply
-    order = session.db.one("SELECT * FROM orders")
-    assert json.loads(order["items"])[0] == {"name": "молоко", "qty": 2.0, "unit": "шт"}
-    assert session.flow is None
-
-
-async def test_order_asks_shop_and_remembers_default(session):
-    await say(session, "мой магазин самокат")
-    assert session.settings.get("default_shop") == "samokat"
-    await say(session, "закажи бананы и сыр")
-    assert session.last_reply.startswith("Самокат: бананы, сыр")
 
 
 async def test_memory_commands(session):

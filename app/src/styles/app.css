@@ -1,6 +1,6 @@
 /* ============================================================
    Экраны приложения поверх HUD: вход, мастер, профиль, память,
-   настройки, журнал, корзина, почта; шторка «День», карточка
+   настройки, журнал, почта; шторка «День», карточка
    подтверждения, уведомления. Тот же язык: скобки, моно-данные.
    ============================================================ */
 
@@ -10,11 +10,10 @@
 
 .nav{ grid-column: 1 / -1; display: flex; gap: 2px; flex-wrap: wrap; justify-content: center; margin-top: -2px; }
 .local{ display: inline-flex; align-items: center; gap: 7px; font-family: var(--f-mono); font-size: 10px; letter-spacing: .12em; color: var(--ink-dim); white-space: nowrap; }
-/* Верхняя полоса 34 px — заголовок окна: язычок «День» по центру,
-   справа системные кнопки оболочки (titleBarOverlay), её можно тянуть. */
+/* Верхняя полоса 34 px — заголовок окна: «День» слева, счётчик справа,
+   системные кнопки оболочки ещё правее. Полосу можно тянуть. */
 .frame{ padding-top: 40px; }
 .frame::before{ content: ""; position: absolute; left: 0; right: 0; top: 0; height: 34px; -webkit-app-region: drag; }
-.tongue{ top: -40px; }
 .tab{
   border: 0;
   background: transparent;
@@ -159,19 +158,20 @@ table.tbl{ width: 100%; border-collapse: collapse; font-family: var(--f-mono); f
 
 .daysheet{
   position: fixed;
-  left: var(--gap); right: var(--gap); top: 0;
+  left: var(--gap); right: var(--gap); top: 34px;
   z-index: 20;
-  max-height: calc(100% - 110px);
-  transform: translateY(-105%);
+  max-height: calc(100% - 34px - 120px);
+  transform: translateY(calc(-100% - 40px));
   transition: transform .35s cubic-bezier(.2,.8,.2,1);
   background: rgba(6, 16, 23, .97);
   border: 1px solid var(--hud-3);
-  border-top: 0;
   box-shadow: 0 20px 60px rgba(0,0,0,.6);
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  pointer-events: none;
 }
-.daysheet.is-open{ transform: translateY(0); }
+.daysheet.is-open{ transform: translateY(0); pointer-events: auto; }
 .daysheet__head{ display: flex; justify-content: space-between; align-items: baseline; padding: 18px 22px 8px; }
 .daysheet__date{ margin: 0; font-size: 18px; letter-spacing: .12em; color: var(--ink); font-weight: 600; }
 .daysheet__count{ font-family: var(--f-mono); font-size: 11px; color: var(--hud); }
@@ -183,14 +183,39 @@ table.tbl{ width: 100%; border-collapse: collapse; font-family: var(--f-mono); f
 .task.is-done span{ color: var(--ink-dim); text-decoration: line-through; }
 .task.is-late span{ color: var(--gold); }
 .done{ display: grid; grid-template-columns: 44px 1fr; gap: 10px; padding: 5px 0; font-size: 13px; }
+.title-slot{
+  position: absolute; left: 12px; right: 156px; top: -36px; height: 28px;
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  z-index: 6; pointer-events: none;
+}
 .tongue{
-  position: absolute; left: 50%; top: 0; transform: translateX(-50%);
+  position: static; flex: 0 0 auto;
   border: 1px solid var(--hud-3); border-top: 0; background: rgba(6,16,23,.9);
   color: var(--ink-dim); font-family: var(--f-hud); font-size: 10px; letter-spacing: .22em; text-transform: uppercase;
-  padding: 6px 16px; cursor: pointer; z-index: 5; -webkit-app-region: no-drag;
+  padding: 6px 16px; cursor: pointer; -webkit-app-region: no-drag; pointer-events: auto;
 }
 .tongue:hover{ color: var(--hud); }
+.tongue-count{
+  margin-left: auto; min-width: 0;
+  font-family: var(--f-mono); font-size: 10px; letter-spacing: .16em; text-transform: uppercase;
+  color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  -webkit-app-region: no-drag;
+}
 @media (max-width: 760px){ .daysheet__body{ grid-template-columns: 1fr; } }
+
+.page:has(.combo__list:not([hidden])){ overflow: visible; }
+.combo{ position: relative; }
+.combo__list{
+  position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px);
+  max-height: 240px; overflow-y: auto; margin: 0; padding: 4px; list-style: none;
+  background: rgba(6, 16, 23, .98); border: 1px solid var(--hud-3);
+}
+.combo__list button{
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  background: transparent; border: 0; color: var(--ink);
+  font-family: var(--f-mono); font-size: 12px; padding: 6px 8px;
+}
+.combo__list button:hover, .combo__list button[aria-selected="true"]{ color: var(--hud); }
 
 /* ---------- подтверждение ---------- */
 

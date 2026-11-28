@@ -9,7 +9,7 @@ import * as AudioKit from "../audio";
 import * as HUD from "../hud";
 import { app } from "../state";
 import { clockFromSec, h, hhmmss, toast } from "../ui";
-import { toggleDaySheet } from "./daysheet";
+import { isDayOpen, toggleDaySheet } from "./daysheet";
 
 const CHIP: Record<string, string> = {
   idle: "ожидание", listen: "слушаю", think: "думаю", speak: "ответ", error: "сбой", sleep: "сон",
@@ -282,9 +282,23 @@ export function wire(): void {
     el.level.style.width = Math.round(Math.min(1, AudioKit.getLevel() * 1.4) * 100) + "%";
   }, 100);
 
+  document.addEventListener("pointerdown", (e) => {
+    if (!isDayOpen()) return;
+    const t = e.target as Node | null;
+    const sheet = document.querySelector(".daysheet");
+    const tongue = document.querySelector(".title-slot");
+    if (t && (sheet?.contains(t) || tongue?.contains(t))) return;
+    toggleDaySheet(false);
+  });
+
   document.addEventListener("keydown", (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement as HTMLElement)?.tagName || "");
-    if (e.key === "Escape") { stopAll(); (el.ask as HTMLInputElement).blur(); return; }
+    if (e.key === "Escape") {
+      if (isDayOpen()) toggleDaySheet(false);
+      stopAll();
+      (el.ask as HTMLInputElement).blur();
+      return;
+    }
     if (e.ctrlKey && (e.key === "d" || e.key === "в")) { e.preventDefault(); toggleDaySheet(); return; }
     if (typing || app.route !== "hud") return;
     if (e.code === "Space") { e.preventDefault(); void toggleMic(); }

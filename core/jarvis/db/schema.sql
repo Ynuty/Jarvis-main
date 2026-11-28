@@ -88,22 +88,6 @@ CREATE TABLE IF NOT EXISTS tasks (
   done_at     REAL
 );
 
-CREATE TABLE IF NOT EXISTS carts (
-  profile_id  INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
-  shop        TEXT NOT NULL,
-  items       TEXT NOT NULL,            -- JSON [{name, qty, unit}]
-  updated_at  REAL NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS orders (
-  id          INTEGER PRIMARY KEY,
-  profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-  shop        TEXT NOT NULL,
-  items       TEXT NOT NULL,
-  ts          REAL NOT NULL,
-  status      TEXT NOT NULL             -- opened | automated | cancelled
-);
-
 CREATE TABLE IF NOT EXISTS mail_accounts (
   id          INTEGER PRIMARY KEY,
   profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,

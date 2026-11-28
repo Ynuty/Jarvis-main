@@ -1311,6 +1311,7 @@ dependencies = [
     { name = "pypdf" },
     { name = "python-multipart" },
     { name = "rapidfuzz" },
+    { name = "tzdata" },
     { name = "uiautomation", marker = "sys_platform == 'win32'" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -1362,6 +1363,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'finetune'", specifier = ">=2.3" },
     { name = "transformers", marker = "extra == 'finetune'", specifier = ">=4.44" },
     { name = "trl", marker = "extra == 'finetune'", specifier = ">=0.10" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "uiautomation", marker = "sys_platform == 'win32'", specifier = ">=2.0.20" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]

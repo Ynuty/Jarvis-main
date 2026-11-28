@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from rapidfuzz import fuzz, process
 
 from .. import journal
+from ..clock import now_in, zone_of
 from ..security import Risk
 from ..text.ru import DAYS, MONTHS, plural, words2num
 from .base import Ctx, Reply, ToolResult, tool
@@ -78,35 +79,46 @@ def parse_when(text: str, now: dt.datetime | None = None) -> tuple[str, float | 
     if rel is not None:
         return title, (now + rel).timestamp()
     if when_t is not None:
-        return title, dt.datetime.combine(day, dt.time(*when_t)).timestamp()
+        return title, dt.datetime.combine(day, dt.time(*when_t), tzinfo=now.tzinfo).timestamp()
     if day != now.date():
-        return title, dt.datetime.combine(day, dt.time(9, 0)).timestamp()
+        return title, dt.datetime.combine(day, dt.time(9, 0), tzinfo=now.tzinfo).timestamp()
     return title, None
 
 
-def day_bounds(ts: float | None = None) -> tuple[float, float]:
-    d = dt.datetime.fromtimestamp(ts or time.time()).date()
+def day_bounds(ts: float | None = None, tz_name: str | None = None) -> tuple[float, float]:
+    moment = ts or time.time()
+    if tz_name:
+        z = zone_of(tz_name)
+        d = dt.datetime.fromtimestamp(moment, z).date()
+        start = dt.datetime.combine(d, dt.time.min, tzinfo=z).timestamp()
+        end = dt.datetime.combine(d + dt.timedelta(days=1), dt.time.min, tzinfo=z).timestamp()
+        return start, end
+    d = dt.datetime.fromtimestamp(moment).date()
     start = dt.datetime.combine(d, dt.time()).timestamp()
     return start, start + 86400
 
 
-def tasks_for_day(db, profile_id: int, ts: float | None = None) -> list[dict]:
-    a, b = day_bounds(ts)
+def tasks_for_day(db, profile_id: int, ts: float | None = None, tz_name: str | None = None) -> list[dict]:
+    a, b = day_bounds(ts, tz_name)
     rows = db.q("SELECT * FROM tasks WHERE profile_id=? AND status!='cancelled' AND "
                 "((due_at>=? AND due_at<?) OR (due_at IS NULL AND (status='open' OR (done_at>=? AND done_at<?)))) "
                 "ORDER BY due_at IS NULL, due_at, id", (profile_id, a, b, a, b))
     return [dict(r) for r in rows]
 
 
-def hhmm(ts: float | None) -> str:
-    return dt.datetime.fromtimestamp(ts).strftime("%H:%M") if ts else ""
-
-
-def _when_words(ts: float | None) -> str:
+def hhmm(ts: float | None, tz_name: str | None = None) -> str:
     if not ts:
         return ""
-    d = dt.datetime.fromtimestamp(ts)
-    today = dt.date.today()
+    if tz_name:
+        return dt.datetime.fromtimestamp(ts, zone_of(tz_name)).strftime("%H:%M")
+    return dt.datetime.fromtimestamp(ts).strftime("%H:%M")
+
+
+def _when_words(ts: float | None, tz_name: str | None = None) -> str:
+    if not ts:
+        return ""
+    d = dt.datetime.fromtimestamp(ts, zone_of(tz_name)) if tz_name else dt.datetime.fromtimestamp(ts)
+    today = now_in(tz_name).date() if tz_name else dt.date.today()
     if d.date() == today:
         prefix = "сегодня"
     elif d.date() == today + dt.timedelta(days=1):
@@ -134,11 +146,15 @@ class TaskArgs(BaseModel):
       description="добавить задачу в план дня",
       summary=lambda a: f"Добавил задачу «{a.title}»" + (f" на {_when_words(a.due_at)}" if a.due_at else ""))
 async def t_add(ctx: Ctx, a: TaskArgs) -> ToolResult:
+    tz = ctx.setting("timezone", "Europe/Moscow")
+    if a.when:
+        _, due = parse_when(a.when, now_in(tz))
+        a.due_at = due
     by = "assistant" if ctx.origin == "llm" else "user"
     ctx.db.run("INSERT INTO tasks(profile_id, title, due_at, created_by, created_at) VALUES (?,?,?,?,?)",
                (ctx.profile_id, a.title, a.due_at, by, time.time()))
     await _changed(ctx)
-    return ToolResult(say=f"Добавил: {a.title}" + (f", {_when_words(a.due_at)}." if a.due_at else "."))
+    return ToolResult(say=f"Добавил: {a.title}" + (f", {_when_words(a.due_at, tz)}." if a.due_at else "."))
 
 
 class TaskRef(BaseModel):
@@ -179,20 +195,22 @@ async def t_remove(ctx: Ctx, a: TaskRef) -> ToolResult:
 
 @tool("task.list", skill=S, title="План на день", risk=Risk.READ, description="задачи на сегодня")
 def t_list(ctx: Ctx) -> ToolResult:
-    ts = tasks_for_day(ctx.db, ctx.profile_id)
+    tz = ctx.setting("timezone", "Europe/Moscow")
+    ts = tasks_for_day(ctx.db, ctx.profile_id, tz_name=tz)
     open_ = [t for t in ts if t["status"] == "open"]
     done = [t for t in ts if t["status"] == "done"]
     if not ts:
         return ToolResult(say="На сегодня задач нет, сэр. День свободен.")
     head = f"На сегодня {len(ts)} {plural(len(ts), 'задача', 'задачи', 'задач')}, сделано {len(done)}."
-    rest = " ".join(f"{(hhmm(t['due_at']) + ' — ') if t['due_at'] else ''}{t['title']}." for t in open_[:5])
-    lines = [f"{'✓' if t['status'] == 'done' else '•'} {hhmm(t['due_at']) or '—'} {t['title']}" for t in ts]
+    rest = " ".join(f"{(hhmm(t['due_at'], tz) + ' — ') if t['due_at'] else ''}{t['title']}." for t in open_[:5])
+    lines = [f"{'✓' if t['status'] == 'done' else '•'} {hhmm(t['due_at'], tz) or '—'} {t['title']}" for t in ts]
     return ToolResult(say=(head + (" Осталось: " + rest if open_ else "")).strip(), log="План:\n" + "\n".join(lines))
 
 
 def summary_text(ctx: Ctx) -> tuple[str, str]:
-    a, b = day_bounds()
-    ts = tasks_for_day(ctx.db, ctx.profile_id)
+    tz = ctx.setting("timezone", "Europe/Moscow")
+    a, b = day_bounds(tz_name=tz)
+    ts = tasks_for_day(ctx.db, ctx.profile_id, tz_name=tz)
     done = [t for t in ts if t["status"] == "done"]
     open_ = [t for t in ts if t["status"] == "open"]
     evs = [e for e in journal.recent(ctx.db, ctx.profile_id, 200, since=a) if e["status"] == "done"]
@@ -201,7 +219,7 @@ def summary_text(ctx: Ctx) -> tuple[str, str]:
     if open_:
         say += " Не успели: " + ", ".join(t["title"] for t in open_[:3]) + ". Перенести на завтра?"
     log = say + "\n\nСделано Джарвисом:\n" + "\n".join(
-        f"{dt.datetime.fromtimestamp(e['ts']):%H:%M} {e['summary']}" for e in reversed(evs[:30]))
+        f"{hhmm(e['ts'], tz)} {e['summary']}" for e in reversed(evs[:30]))
     return say, log
 
 
@@ -214,9 +232,10 @@ def t_summary(ctx: Ctx) -> ToolResult:
 @tool("task.move_open_to_tomorrow", skill=S, title="Перенести несделанное на завтра", risk=Risk.LOCAL,
       description="перенести невыполненные задачи сегодняшнего дня на завтра")
 async def t_move(ctx: Ctx) -> ToolResult:
-    ts = [t for t in tasks_for_day(ctx.db, ctx.profile_id) if t["status"] == "open"]
+    tz = ctx.setting("timezone", "Europe/Moscow")
+    ts = [t for t in tasks_for_day(ctx.db, ctx.profile_id, tz_name=tz) if t["status"] == "open"]
     for t in ts:
-        base = t["due_at"] or (day_bounds()[0] + 9 * 3600)
+        base = t["due_at"] or (day_bounds(tz_name=tz)[0] + 9 * 3600)
         ctx.db.run("UPDATE tasks SET due_at=? WHERE id=?", (base + 86400, t["id"]))
     await _changed(ctx)
     n = len(ts)
@@ -226,7 +245,7 @@ async def t_move(ctx: Ctx) -> ToolResult:
 # ---------- интенты ----------
 
 async def add(ctx: Ctx, m, text):
-    title, due = parse_when(m.group(2))
+    title, due = parse_when(m.group(2), now_in(ctx.setting("timezone", "Europe/Moscow")))
     if not title:
         return "Как назвать задачу, сэр?"
     return (await ctx.call("task.add", {"title": title, "due_at": due})).say
