@@ -38,11 +38,33 @@ S = "mail"
 
 CATS = ["Важное", "Работа", "Счета и банки", "Покупки и доставки", "Рассылки", "Соцсети", "Спам"]
 # В какие папки раскладываем. Важное и Работа остаются во входящих.
+# Своя категория с экрана «Почта» становится папкой с тем же именем.
 FOLDER_OF = {"Счета и банки": "Счета и банки", "Покупки и доставки": "Покупки и доставки",
              "Рассылки": "Рассылки", "Соцсети": "Соцсети", "Спам": "__junk__"}
+STAY = {"Важное", "Работа"}
 CAT_ALIASES = {"рассылки": "Рассылки", "счета": "Счета и банки", "банки": "Счета и банки",
                "покупки": "Покупки и доставки", "доставки": "Покупки и доставки", "соцсети": "Соцсети",
                "спам": "Спам", "работа": "Работа", "работу": "Работа", "важное": "Важное"}
+
+def folder_for(cat: str) -> str | None:
+    """Куда класть категорию. None — оставить во входящих."""
+    if cat in STAY:
+        return None
+    return FOLDER_OF.get(cat, cat)
+
+
+def resolve_category(raw: str) -> str | None:
+    """Готовая категория или своё название папки с экрана «Почта»."""
+    text = re.sub(r"\s+", " ", (raw or "").strip(" ."))
+    if not text or len(text) > 40 or re.search(r"[\\/\n\r]", text):
+        return None
+    known = CAT_ALIASES.get(text.lower())
+    if known:
+        return known
+    if text in CATS:
+        return text
+    return text[:1].upper() + text[1:]
+
 
 BANKS = r"sber|tinkoff|tbank|vtb|alfabank|raiffeisen|gazprombank|open\.ru|psbank|rshb|nalog|gosuslugi|mos\.ru|" \
         r"yoomoney|qiwi|paypal|ozonbank|pochtabank|sovcombank|mts-bank|domrf"
@@ -164,7 +186,7 @@ async def build_plan(ctx: Ctx, unseen: bool = True) -> dict:
 
 
 def plan_counts(plan: dict, only_moving: bool = True) -> Counter:
-    return Counter(mv["cat"] for mv in plan["moves"] if not only_moving or mv["cat"] in FOLDER_OF)
+    return Counter(mv["cat"] for mv in plan["moves"] if not only_moving or folder_for(mv["cat"]))
 
 
 def plan_phrase(cnt: Counter) -> str:
@@ -172,7 +194,12 @@ def plan_phrase(cnt: Counter) -> str:
              "Покупки и доставки": ("письмо о покупках", "письма о покупках", "писем о покупках"),
              "Соцсети": ("уведомление соцсетей", "уведомления соцсетей", "уведомлений соцсетей"),
              "Спам": ("письмо в спам", "письма в спам", "писем в спам")}
-    parts = [f"{n} {plural(n, *forms[c])}" for c, n in cnt.most_common() if c in forms]
+    parts = []
+    for c, n in cnt.most_common():
+        if c in forms:
+            parts.append(f"{n} {plural(n, *forms[c])}")
+        elif c not in STAY:
+            parts.append(f"{n} в «{c}»")
     if not parts:
         return ""
     return ", ".join(parts[:-1]) + (" и " if len(parts) > 1 else "") + parts[-1]
@@ -206,7 +233,7 @@ class MailPlanFlow:
             return "Хорошо, ничего не трогаю, сэр."
         if re.search(r"(подробн|покажи|какие|что именно|список)", text):
             lines = [f"{mv['cat']}: {mv['from']} — {mv['subject'][:60]}" for mv in self.plan["moves"]
-                     if mv["cat"] in FOLDER_OF][:40]
+                     if folder_for(mv["cat"])][:40]
             return Reply(say="Список на экране. Выполнять?", log="План:\n" + "\n".join(lines))
         return None
 
@@ -274,7 +301,7 @@ async def t_apply(ctx: Ctx, a: PlanArgs) -> ToolResult:
     plan = _plan(ctx, a.plan_id)
     if not plan:
         return ToolResult(say="План устарел, сэр. Скажите «разбери почту» ещё раз.", ok=False)
-    moves = [mv for mv in plan["moves"] if mv.get("dest") or mv["cat"] in FOLDER_OF]
+    moves = [mv for mv in plan["moves"] if mv.get("dest") or folder_for(mv["cat"])]
     n = await _apply(ctx, moves, plan["id"], delete=False)
     return ToolResult(say=f"Готово: разложил {n} {plural(n, 'письмо', 'письма', 'писем')}. "
                           "Если что-то не так — скажите «отмени последнюю сортировку».",
@@ -370,13 +397,25 @@ class RuleArgs(BaseModel):
     match: str = Field("from", pattern=r"^(from|subject|keyword)$")
 
 
+@tool("mail.rules", skill=S, title="Правила сортировки почты", risk=Risk.READ,
+      description="перечислить сохранённые правила сортировки почты, без выхода в сеть")
+def t_rules(ctx: Ctx) -> ToolResult:
+    rules = list(ctx.setting("mail_rules", []) or [])
+    if not rules:
+        return ToolResult(say="Правил сортировки пока нет.")
+    names = {"from": "от", "subject": "тема", "keyword": "слово"}
+    lines = [f"{names.get(r.get('match'), 'от')} «{r.get('value', '')}» — {r.get('category', '')}" for r in rules]
+    say = "Сейчас такие правила: " + "; ".join(lines) + "."
+    return ToolResult(say=say, log="\n".join(lines))
+
+
 @tool("mail.add_rule", skill=S, title="Правило сортировки почты", risk=Risk.LOCAL, args=RuleArgs,
       description="добавить правило: письма от X — в категорию Y",
       summary=lambda a: f"Правило: {a.value} → {a.category}")
 def t_rule(ctx: Ctx, a: RuleArgs) -> ToolResult:
-    cat = CAT_ALIASES.get(a.category.lower().strip(), a.category.strip().capitalize())
-    if cat not in CATS:
-        return ToolResult(say="Такой категории нет, сэр. Есть: " + ", ".join(CATS) + ".", ok=False)
+    cat = resolve_category(a.category)
+    if not cat:
+        return ToolResult(say="Такое название категории не подойдёт, сэр.", ok=False)
     rules = list(ctx.setting("mail_rules", []) or [])
     rules.append({"match": a.match, "value": a.value.lower(), "category": cat})
     ctx.session.settings.set("mail_rules", rules)

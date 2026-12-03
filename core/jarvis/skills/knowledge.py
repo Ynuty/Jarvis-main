@@ -86,12 +86,17 @@ async def add_document(ctx: Ctx, title: str, text: str, path: str = "") -> int:
         raise ValueError("документ пустой")
     doc = ctx.db.run("INSERT INTO rag_docs(profile_id, title, path, added_at) VALUES (?,?,?,?)",
                      (ctx.profile_id, title, path, time.time()))
-    for i in range(0, len(parts), 16):
-        batch = parts[i:i + 16]
-        vecs = await embed(ctx, batch)
-        for k, (t, v) in enumerate(zip(batch, vecs)):
-            ctx.db.run("INSERT INTO rag_chunks(doc_id, idx, text, emb) VALUES (?,?,?,?)",
-                       (doc, i + k, t, v.astype("float32").tobytes()))
+    try:
+        for i in range(0, len(parts), 16):
+            batch = parts[i:i + 16]
+            vecs = await embed(ctx, batch)
+            for k, (t, v) in enumerate(zip(batch, vecs)):
+                ctx.db.run("INSERT INTO rag_chunks(doc_id, idx, text, emb) VALUES (?,?,?,?)",
+                           (doc, i + k, t, v.astype("float32").tobytes()))
+    except Exception:
+        ctx.db.run("DELETE FROM rag_chunks WHERE doc_id=?", (doc,))
+        ctx.db.run("DELETE FROM rag_docs WHERE id=?", (doc,))
+        raise
     return doc
 
 
@@ -144,8 +149,9 @@ async def t_ask(ctx: Ctx, a: AskArgs) -> ToolResult:
     try:
         hits = await search(ctx, a.question, 4)
     except Exception as e:  # noqa: BLE001
-        return ToolResult(say="Поиск по документам недоступен: нет модели эмбеддингов. Скачайте её в настройках.",
-                          log=str(e), ok=False)
+        log.info("поиск по документам недоступен: %s", e)
+        say = "Поиск по документам выключен, сэр. Модель для него не скачана — это в мастере, строка «Поиск по документам»."
+        return ToolResult(say=say, log=say, ok=False)
     hits = [h for h in hits if h[0] >= MIN_SCORE - 0.1]
     if not hits:
         return ToolResult(say="В ваших документах об этом ничего нет, сэр.")

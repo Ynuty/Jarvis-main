@@ -20,11 +20,29 @@ export async function mailView(): Promise<HTMLElement> {
     const gAddr = h("input", { class: "input", placeholder: "you@gmail.com" }) as HTMLInputElement;
     const gId = h("input", { class: "input", placeholder: "client_id" }) as HTMLInputElement;
     const gSecret = h("input", { class: "input", type: "password", placeholder: "client_secret" }) as HTMLInputElement;
-    const rVal = h("input", { class: "input grow", placeholder: "ivanov@ или «счёт»" }) as HTMLInputElement;
+    const rVal = h("input", { class: "input grow", placeholder: "ivanov@ или «счёт»", autocomplete: "off" }) as HTMLInputElement;
     const rMatch = h("select", { class: "input", style: { width: "130px" } }, h("option", { value: "from" }, "отправитель"),
       h("option", { value: "subject" }, "тема"), h("option", { value: "keyword" }, "слово")) as HTMLSelectElement;
-    const rCat = h("select", { class: "input", style: { width: "170px" } }, CATS.map((c) => h("option", null, c))) as HTMLSelectElement;
-    const saveRules = () => api("/api/settings", { method: "PUT", body: { mail_rules: rules } }).then(render);
+    const rCat = h("select", { class: "input", style: { width: "170px" } },
+      ...CATS.map((c) => h("option", { value: c }, c)), h("option", { value: "__other__" }, "Другое")) as HTMLSelectElement;
+    const rCustom = h("input", { class: "input grow", placeholder: "своя категория", hidden: true, autocomplete: "off" }) as HTMLInputElement;
+    rCat.onchange = () => {
+      const other = rCat.value === "__other__";
+      rCustom.hidden = !other;
+      if (other) rCustom.focus();
+    };
+    const saved = Array.isArray(rules) ? rules.map((r) => ({ ...r })) : [];
+    const addRule = (e?: Event) => {
+      e?.preventDefault();
+      const value = rVal.value.trim().toLowerCase();
+      if (!value) { toast("Введите отправителя, тему или слово", true); rVal.focus(); return; }
+      const category = rCat.value === "__other__" ? rCustom.value.trim() : (rCat.value || CATS[0]);
+      if (!category || category.length > 40) { toast("Впишите название категории", true); rCustom.focus(); return; }
+      const next = saved.concat([{ match: rMatch.value || "from", value, category }]);
+      api("/api/settings", { method: "PUT", body: { mail_rules: next } })
+        .then(render)
+        .catch((err: any) => toast(err?.message || "Не удалось сохранить правило", true));
+    };
 
     root.replaceChildren(
       h("div", { class: "page__head" }, h("h1", { class: "page__title" }, "Почта"),
@@ -52,10 +70,14 @@ export async function mailView(): Promise<HTMLElement> {
           } } }, "Войти через Google")),
         h("div", { class: "card" }, h("h3", null, "Правила сортировки"),
           h("p", { class: "muted" }, "Срабатывают раньше нейросети. Голосом: «письма от Иванова — в Работу»."),
-          h("ul", { class: "list" }, rules.map((r, i) => h("li", null, h("span", null, `${{ from: "от", subject: "тема", keyword: "слово" }[r.match as "from"]} «${r.value}» → ${r.category}`),
-            h("button", { class: "btn btn--sm btn--ghost", type: "button", on: { click: () => { rules.splice(i, 1); void saveRules(); } } }, "×")))),
-          h("form", { class: "row", on: { submit: (e: Event) => { e.preventDefault(); if (!rVal.value.trim()) return; rules.push({ match: rMatch.value, value: rVal.value.trim().toLowerCase(), category: rCat.value }); void saveRules(); } } },
-            rMatch, rVal, rCat, h("button", { class: "btn btn--sm", type: "submit" }, "Добавить")),
+          h("ul", { class: "list" }, saved.map((r, i) => h("li", null, h("span", null, `${{ from: "от", subject: "тема", keyword: "слово" }[r.match as "from"]} «${r.value}» → ${r.category}`),
+            h("button", { class: "btn btn--sm btn--ghost", type: "button", on: { click: () => {
+              const next = saved.filter((_, j) => j !== i);
+              api("/api/settings", { method: "PUT", body: { mail_rules: next } }).then(render)
+                .catch((err: any) => toast(err?.message || "Не удалось убрать правило", true));
+            } } }, "×")))),
+          h("form", { class: "row rule-form", on: { submit: addRule } },
+            rMatch, rVal, rCat, rCustom, h("button", { class: "btn btn--sm", type: "button", on: { click: addRule } }, "Добавить")),
           h("div", { class: "row" },
             h("button", { class: "btn btn--ghost", type: "button", on: { click: () => link.send({ type: "text", text: "разбери почту" }) } }, "Разобрать сейчас"),
             h("button", { class: "btn btn--ghost", type: "button", on: { click: () => link.send({ type: "text", text: "что важного во входящих" }) } }, "Сводка"),

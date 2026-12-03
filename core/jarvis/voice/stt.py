@@ -42,13 +42,34 @@ def _add_cuda_dlls() -> None:
                     pass
 
 
+def _local_model_dir(name: str) -> Path | None:
+    """Папка snapshots с model.bin.
+
+    snapshot_download(local_files_only=True) ищет ревизию в кэше Hugging Face
+    и падает с «Cannot find an appropriate cached snapshot folder…», даже когда
+    модель уже лежит на диске. Грузим папку напрямую — без сети и без этой ошибки.
+    """
+    root = config.MODELS / "whisper" / f"models--Systran--faster-whisper-{name}" / "snapshots"
+    if not root.is_dir():
+        return None
+    dirs = [p for p in root.iterdir() if (p / "model.bin").is_file()]
+    return max(dirs, key=lambda p: (p / "model.bin").stat().st_mtime) if dirs else None
+
+
 def _load_model(name: str, device: str, ctype: str):
     from faster_whisper import WhisperModel
-    # local_files_only: никаких фоновых загрузок — модель качает только мастер по кнопке
-    m = WhisperModel(name, device=device, compute_type=ctype, download_root=str(config.MODELS / "whisper"),
-                     local_files_only=True)
-    # прогрев: на CUDA именно здесь всплывают отсутствующие DLL
-    list(m.transcribe(np.zeros(16000, dtype="float32"), language="ru", beam_size=1)[0])
+    local = _local_model_dir(name)
+    if local is None:
+        raise FileNotFoundError(f"нет модели «{name}» на диске — скачайте в мастере первого запуска")
+    # путь к папке: faster-whisper не ходит в сеть и не сверяет ревизию
+    m = WhisperModel(str(local), device=device, compute_type=ctype)
+    # Прогрев тем же путём, что и живая фраза: первый настоящий запрос иначе
+    # компилирует ядро заново и часто возвращает пусто — команда «не срабатывает».
+    silence = np.zeros(16000, dtype="float32")
+    common = dict(language="ru", vad_filter=False, condition_on_previous_text=False,
+                  without_timestamps=True, hotwords=HOTWORDS)
+    list(m.transcribe(silence, beam_size=1, **common)[0])
+    list(m.transcribe(silence, beam_size=3, **common)[0])
     return m
 
 
@@ -110,7 +131,10 @@ class STT:
                 log.info("whisper %s на %s", self.model_name, self.device)
                 return True
             except Exception as e:  # noqa: BLE001
-                self.error = f"{device}: {e}"
+                text = str(e)
+                if "snapshot" in text or "local_files_only" in text or "outgoing traffic" in text:
+                    text = f"нет модели «{self.model_name}» на диске — скачайте в мастере"
+                self.error = f"{device}: {text}"
                 log.warning("whisper %s на %s не поднялся: %s", self.model_name, device, e)
         return False
 

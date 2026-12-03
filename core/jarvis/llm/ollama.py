@@ -83,6 +83,9 @@ class Ollama:
         async with self._client(60) as c:
             r = await c.post("/api/embed", json={"model": model, "input": texts})
             if r.status_code != 200:
+                if r.status_code == 404 and "not found" in r.text:
+                    raise OllamaError(f"Модель «{model}» не скачана. Она нужна для поиска по документам: "
+                                      "мастер, строка «Поиск по документам».")
                 raise OllamaError(f"embed {r.status_code}: {r.text[:200]}")
             return r.json()["embeddings"]
 

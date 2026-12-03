@@ -132,6 +132,22 @@ def build_messages(db: DB, profile_id: int, settings: dict, user_text: str, *,
         msgs.append({"role": "system", "content": "Что ты знаешь о пользователе (из его слов):\n- "
                      + "\n- ".join(r["fact"] for r in facts)})
 
+    boxes = db.q("SELECT address FROM mail_accounts WHERE profile_id=? ORDER BY id", (profile_id,))
+    if boxes:
+        parts = ["Подключены почтовые ящики: " + ", ".join(r["address"] for r in boxes) + "."]
+    else:
+        parts = ["Почтовый ящик не подключён."]
+    rules = settings.get("mail_rules") or []
+    if isinstance(rules, list) and rules:
+        names = {"from": "от", "subject": "тема", "keyword": "слово"}
+        lines = [f"{names.get(r.get('match'), 'от')} «{r.get('value', '')}» → {r.get('category', '')}"
+                 for r in rules if isinstance(r, dict)]
+        parts.append("На экране «Почта» заданы правила сортировки: " + "; ".join(lines[:30])
+                     + ". Это уже есть, отвечай по этому списку, не говори что не видишь.")
+    else:
+        parts.append("Правил сортировки на экране «Почта» нет.")
+    msgs.append({"role": "system", "content": "Сейчас у пользователя: " + " ".join(parts)})
+
     summ = db.one("SELECT text FROM summaries WHERE profile_id=?", (profile_id,))
     if summ and summ["text"]:
         msgs.append({"role": "system", "content": "Краткое содержание более раннего разговора: " + summ["text"]})

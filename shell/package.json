@@ -20,7 +20,7 @@
     "appId": "local.jarvis.assistant",
     "productName": "JARVIS",
     "directories": { "output": "../dist" },
-    "files": ["main.js", "preload.js", "icon.png"],
+    "files": ["main.js", "preload.js", "instance.js", "icon.png"],
     "extraResources": [
       { "from": "../app/dist", "to": "app" },
       { "from": "../build/core", "to": "core" }

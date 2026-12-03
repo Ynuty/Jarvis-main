@@ -14,6 +14,10 @@ const fs = require("fs");
 const net = require("net");
 const path = require("path");
 const http = require("http");
+const { claimInstance, releaseInstance } = require("./instance");
+
+// Иначе первые ответы после открытия окна немые: Chromium ждёт «жест» пользователя.
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 const DEV = process.env.JARVIS_DEV === "1" || !app.isPackaged;
 const ROOT = path.resolve(__dirname, "..");
@@ -28,12 +32,18 @@ let coreState = "не запущено";
 let ollamaState = "не проверена";
 let coreLog = [];
 let restarts = 0;
+let upSince = 0;
 let quitting = false;
 let hotkey = "";
+let forceShow = false;
 
-// Второй запуск только показывает уже открытое окно и сразу выходит (ядро не трогает).
+// Запасной замок Electron. На Windows при запуске electron.exe из исходников
+// он часто пускает каждый процесс как «первый», поэтому ниже ещё файловый замок.
 const firstInstance = app.requestSingleInstanceLock();
-if (!firstInstance) app.exit(0);
+if (!firstInstance) {
+  app.quit();
+  process.exit(0);
+}
 app.on("second-instance", () => showWindow());
 
 // ---------- утилиты ----------
@@ -123,7 +133,7 @@ async function startCore() {
   core.stdout.on("data", (d) => {
     const s = d.toString("utf8");
     s.split(/\r?\n/).filter(Boolean).forEach(log);
-    if (s.includes("JARVIS_CORE_READY")) { coreState = "работает"; restarts = 0; }
+    if (s.includes("JARVIS_CORE_READY")) { coreState = "работает"; upSince = Date.now(); }
   });
   core.stderr.on("data", (d) => d.toString("utf8").split(/\r?\n/).filter(Boolean).forEach(log));
   core.on("error", (e) => { coreState = "ошибка запуска: " + e.message; log(coreState); });
@@ -132,6 +142,10 @@ async function startCore() {
     core = null;
     if (quitting) return;
     coreState = `упало (код ${code})`;
+    // READY печатается до загрузки моделей. Сброс счётчика в эту секунду
+    // зацикливал падение: ядро снова «готово», снова падает, снова просит войти.
+    if (upSince && Date.now() - upSince > 20000) restarts = 0;
+    upSince = 0;
     if (restarts++ < 3) {
       notify("Джарвис", "Ядро перезапускается…");
       await sleep(1500);
@@ -196,9 +210,11 @@ function createWindow() {
 }
 
 function showWindow() {
+  forceShow = true;
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.show();
+  win.moveTop();
   win.focus();
 }
 
@@ -255,7 +271,9 @@ ipcMain.handle("save-file", async (_e, name, data) => {
 // ---------- жизненный цикл ----------
 
 app.whenReady().then(async () => {
-  if (!firstInstance) return;
+  if (!firstInstance) { process.exit(0); return; }
+  const mine = await claimInstance(() => showWindow());
+  if (!mine) { process.exit(0); return; }
   app.setAppUserModelId("local.jarvis.assistant");
   // микрофон — только нашему окну; остальные разрешения запрещены
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === "media" || perm === "notifications"));
@@ -264,8 +282,8 @@ app.whenReady().then(async () => {
   void ensureOllama();
   await startCore();
   createWindow();
-  if (process.argv.includes("--hidden")) win.once("ready-to-show", () => win.hide());
+  if (process.argv.includes("--hidden")) win.once("ready-to-show", () => { if (!forceShow) win.hide(); });
 });
 
-app.on("before-quit", () => { quitting = true; globalShortcut.unregisterAll(); stopCore(); });
+app.on("before-quit", () => { quitting = true; globalShortcut.unregisterAll(); stopCore(); releaseInstance(); });
 app.on("window-all-closed", () => { /* живём в трее */ });

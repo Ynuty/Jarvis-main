@@ -103,6 +103,7 @@ export class Link {
   private audioHandler: ((buf: ArrayBuffer) => void) | null = null;
   private closed = false;
   private retry = 0;
+  private outbox: object[] = [];
   connected = false;
 
   connect(): void {
@@ -111,7 +112,14 @@ export class Link {
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
-    ws.onopen = () => { this.connected = true; this.retry = 0; this.emit({ type: "link", up: true }); };
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.connected = true;
+      this.retry = 0;
+      const queued = this.outbox.splice(0);
+      for (const msg of queued) ws.send(JSON.stringify(msg));
+      this.emit({ type: "link", up: true });
+    };
     ws.onclose = (e) => {
       this.connected = false;
       this.emit({ type: "link", up: false, code: e.code });
@@ -124,7 +132,7 @@ export class Link {
     };
   }
 
-  close(): void { this.closed = true; this.ws?.close(); }
+  close(): void { this.closed = true; this.outbox = []; this.ws?.close(); }
 
   on(type: string, fn: Handler): () => void {
     if (!this.handlers.has(type)) this.handlers.set(type, new Set());
@@ -141,6 +149,10 @@ export class Link {
 
   send(msg: object): void {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    else if (!this.closed) {
+      this.outbox.push(msg);
+      if (this.outbox.length > 20) this.outbox.shift();
+    }
   }
 
   sendAudio(buf: ArrayBuffer): void {

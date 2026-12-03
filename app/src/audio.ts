@@ -44,7 +44,8 @@ export async function startMic(deviceId?: string): Promise<boolean> {
   let s: MediaStream;
   try {
     s = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1,
+      // Без автоусиления: первые фразы после открытия оно приглушает, и Whisper их не берёт.
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1,
                deviceId: deviceId ? { exact: deviceId } : undefined },
     });
   } catch (e: any) {

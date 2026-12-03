@@ -63,7 +63,7 @@ DEFAULT_SETTINGS: dict = {
     "whisper_model": "small",
     "whisper_device": "auto",
     "llm_model": "qwen2.5:7b",
-    "llm_temperature": 0.6,
+    "llm_temperature": 0.5,
     "llm_ctx_turns": 8,
     "embed_model": "nomic-embed-text",
     "tts_engine": "piper",

@@ -33,6 +33,12 @@ async def test_no_login_endpoints_or_credentials(api, session):
     assert isinstance(tg.backend_for(Ctx(session)), TelegramBackend)
 
 
+async def test_mail_rules_roundtrip(api):
+    rules = [{"match": "from", "value": "ivanov@", "category": "Работа"}]
+    assert (await api.put("/api/settings", json={"mail_rules": rules})).status_code == 200
+    assert (await api.get("/api/settings")).json()["settings"]["mail_rules"] == rules
+
+
 async def test_boolean_only(api):
     assert (await api.put("/api/settings", json={"telegram_dry_run": "false"})).status_code == 400
     assert (await api.put("/api/settings", json={"telegram_dry_run": True})).status_code == 200

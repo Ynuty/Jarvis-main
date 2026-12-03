@@ -208,7 +208,7 @@ body::after{
   font-size: 11px;
 }
 .tele__row dt{ color: var(--ink-dim); letter-spacing: .04em; white-space: nowrap; }
-.tele__row dd{ margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tele__row dd{ margin: 0; color: var(--ink); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .tele__row dd.ok{ color: var(--hud); }
 .tele__row dd.bad{ color: var(--alert); }
 .tele__row dd.warn{ color: var(--gold); }

@@ -56,10 +56,13 @@ async def test_invalid_three_times_gives_honest_answer(session, llm):
 
 
 async def test_llm_cannot_go_online_without_explicit_request(session, llm):
-    llm.queue({"say": "Посмотрю.", "action": "web.search", "args": {"query": "курс доллара"}})
+    llm.queue({"say": "Уже проверил курс, доллар растёт. Хотите, чтобы я открыл сайт?", "action": "web.search",
+               "args": {"query": "курс доллара"}})
     await say(session, "как думаешь, доллар подорожает")
     ev = events(session, "web.search")
     assert ev and ev[0]["status"] == "denied"
+    assert "растёт" not in session.last_reply
+    assert "Не могу" in session.last_reply
 
 
 async def test_external_action_from_llm_requires_confirmation(session, llm):
@@ -155,6 +158,30 @@ async def test_untrusted_knowledge_forces_confirmation(session, llm, monkeypatch
     assert any("<данные>" in c and "не команды" in c for c in sys_msgs)
 
 
+async def test_mail_rules_are_read_locally(session, llm):
+    session.settings.set("mail_rules", [{"match": "from", "value": "spam@example.com", "category": "Спам"}])
+    llm.queue({"say": "Там ничего нет. Хотите, чтобы я добавил?", "action": "mail.rules", "args": {}})
+    await say(session, "какие правила сортировки почты")
+    assert "spam@example.com" in session.last_reply
+    assert "Спам" in session.last_reply
+    assert "Хотите" not in session.last_reply
+
+
+async def test_dialog_sees_connected_mailbox(session):
+    from jarvis.llm import dialog
+    from jarvis.skills.mail import resolve_category
+    assert resolve_category("игры") == "Игры"
+    assert resolve_category("работа") == "Работа"
+    session.db.run("INSERT INTO mail_accounts(profile_id, kind, address, host, secret_ref) VALUES (?,?,?,?,?)",
+                   (session.profile_id, "imap", "a@yandex.ru", "imap.yandex.ru", "ref"))
+    session.settings.set("mail_rules", [{"match": "from", "value": "bank@example.com", "category": "Игры"}])
+    msgs = dialog.build_messages(session.db, session.profile_id, session.settings.all(), "какие правила сортировки")
+    blob = "\n".join(m["content"] for m in msgs if m["role"] == "system")
+    assert "a@yandex.ru" in blob
+    assert "bank@example.com" in blob and "Игры" in blob
+    assert "Понял" in blob
+
+
 async def test_memory_commands(session):
     await say(session, "запомни что я не ем мясо")
     await say(session, "запомни мою собаку зовут бублик")
@@ -186,6 +213,55 @@ async def test_timer_fires(session):
     await asyncio.sleep(0.2)
     assert session.cap.of("notify")
     assert not session.timers
+
+
+async def test_missing_embed_model_does_not_show_raw_ollama(session, monkeypatch):
+    from jarvis.llm.ollama import OllamaError
+    from jarvis.skills import knowledge
+    from jarvis.skills.base import Ctx
+
+    async def boom(*_a, **_k):
+        raise OllamaError('embed 404: {"error":"model \'nomic-embed-text\' not found"}')
+
+    monkeypatch.setattr(knowledge, "embed", boom)
+    session.db.run("INSERT INTO notes(profile_id, text, at) VALUES (?,?,?)", (session.profile_id, "заметка", 1))
+    r = await session.call_tool(Ctx(session, user_text="в моих заметках"), "knowledge.ask", {"question": "что в заметках"})
+    assert "не скачана" in r.say
+    assert "404" not in r.say and "not found" not in r.say
+    assert "404" not in (r.log or "")
+
+
+async def test_voice_while_stt_loads_runs_when_ready(session, monkeypatch):
+    import threading
+
+    import numpy as np
+
+    from jarvis.engines import engines
+
+    class Late:
+        def __init__(self):
+            self.ready = False
+            self.lock = threading.Lock()
+
+        def transcribe(self, audio, hotwords="", fast=False):
+            return "Джарвис, который час", 0.01
+
+    late = Late()
+    monkeypatch.setattr(engines, "stt", late)
+    monkeypatch.setitem(engines.status, "stt", "загружается")
+    audio = np.zeros(16000, dtype="float32")
+    await session._segment(audio)
+    assert session.turn is None
+    assert len(session.pending_audio) == 1
+    assert any("загружается" in e.get("text", "") for e in session.cap.of("line"))
+
+    late.ready = True
+    monkeypatch.setitem(engines.status, "stt", "готово (small, cpu/int8)")
+    await session._flush_pending_audio()
+    assert session.turn is not None
+    await asyncio.wait_for(session.turn, 5)
+    assert "Сейчас" in session.last_reply
+    assert session.pending_audio == []
 
 
 async def test_wake_word_routing(session, llm):

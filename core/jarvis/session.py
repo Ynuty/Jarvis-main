@@ -168,6 +168,11 @@ class Session:
         self.voice_confirmation_id: str | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.extras: dict[str, Any] = {}   # состояние навыков (последний план почты и т. п.)
+        # Фразы, сказанные пока Whisper ещё грузится: выполним, когда модель будет готова.
+        self.pending_audio: list[tuple[np.ndarray, str | None]] = []
+        self._stt_wait_said = 0.0
+        self.stt_busy = False               # одна живая расшифровка, без очереди на замке
+        self.finals = 0                     # законченные фразы важнее частичных
 
     # ================= транспорт =================
 
@@ -184,8 +189,13 @@ class Session:
     def _engines_cb(self) -> None:
         """Вызывается из потока загрузки моделей — переносим в цикл событий."""
         if self.loop and self.sinks:
-            self.loop.call_soon_threadsafe(lambda: self.loop.create_task(
-                self.emit({"type": "engines", "engines": dict(engines.status), "llm": engines.llm_ok})))
+            loop = self.loop
+
+            def kick() -> None:
+                loop.create_task(self.emit({"type": "engines", "engines": dict(engines.status), "llm": engines.llm_ok}))
+                loop.create_task(self._flush_pending_audio())
+
+            loop.call_soon_threadsafe(kick)
 
     def detach(self, pair) -> None:
         if pair in self.sinks:
@@ -339,24 +349,68 @@ class Session:
 
     def _on_partial(self, audio: np.ndarray) -> None:
         stt = engines.stt
-        if not stt or not stt.ready or self.speaking or self.sleeping:
+        # Пока фраза уже кончилась или расшифровка идёт — не занимаем модель кусками.
+        # Иначе первые команды ждут пачку частичных прогонов и выглядят как «не сработало».
+        if not stt or not stt.ready or self.speaking or self.sleeping or self.stt_busy or self.finals:
             return
+        self.stt_busy = True
         self._spawn(self._partial(audio))
 
     async def _partial(self, audio: np.ndarray) -> None:
-        if engines.stt.lock.locked():
-            return                              # не копим очередь, живая расшифровка — «по возможности»
-        text, _ = await asyncio.to_thread(engines.stt.transcribe, audio[-16000 * 6:], "", True)
-        if text:
-            await self.emit({"type": "heard", "text": text, "final": False})
+        try:
+            stt = engines.stt
+            if self.finals or not stt or not stt.ready or stt.lock.locked():
+                return
+            text, _ = await asyncio.to_thread(stt.transcribe, audio[-16000 * 6:], "", True)
+            if text and not self.finals:
+                await self.emit({"type": "heard", "text": text, "final": False})
+        finally:
+            self.stt_busy = False
 
     def _on_segment(self, audio: np.ndarray) -> None:
-        self._spawn(self._segment(audio, confirmation_id=self.voice_confirmation_id))
+        self.finals += 1
+        self._spawn(self._segment_job(audio, confirmation_id=self.voice_confirmation_id))
+
+    async def _segment_job(self, audio: np.ndarray, confirmation_id: str | None = None) -> None:
+        try:
+            await self._segment(audio, confirmation_id=confirmation_id)
+        finally:
+            self.finals = max(0, self.finals - 1)
+
+    async def _flush_pending_audio(self) -> None:
+        """Модель догрузилась — выполнить фразы, сказанные на старте, по порядку."""
+        stt = engines.stt
+        if not stt or not stt.ready or not self.pending_audio:
+            return
+        batch = self.pending_audio
+        self.pending_audio = []
+        for audio, confirmation_id in batch:
+            await self._segment(audio, confirmation_id=confirmation_id)
+            if self.turn and not self.turn.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(self.turn), 30)
+                except asyncio.TimeoutError:
+                    pass
 
     async def _segment(self, audio: np.ndarray, confirmation_id: str | None = None) -> None:
         stt = engines.stt
         if not stt or not stt.ready:
+            status = engines.status.get("stt", "")
+            now = time.time()
+            if status.startswith("ошибка"):
+                if now - self._stt_wait_said > 20:
+                    self._stt_wait_said = now
+                    await self.log_line("Система", "Распознавание не запустилось. Команду можно написать текстом.", "sys")
+                return
+            self.pending_audio.append((audio, confirmation_id))
+            del self.pending_audio[:-5]
+            if now - self._stt_wait_said > 8:
+                self._stt_wait_said = now
+                await self.log_line("Система", "Распознавание ещё загружается. Повторять не нужно — выполню, как услышу.", "sys")
             return
+        # Интерфейс не сообщил конец озвучки — не держим слух закрытым всё окно.
+        if self.speaking and self.say_q.empty() and time.time() > self.speak_until + 1.0:
+            self.speaking = False
         t_end = time.perf_counter()
         echo_guard = self.speaking or time.time() < self.speak_until
         text, took = await asyncio.to_thread(stt.transcribe, audio, self.hotwords(), echo_guard)
@@ -567,20 +621,14 @@ class Session:
             ctx.untrusted = True
         msgs = dialog.build_messages(self.db, self.profile_id, self.settings.all(), text, knowledge=snippets)
 
-        splitter = SentenceSplitter()
         gen = self.kill.generation
-        first_audio: list[float] = []
-
-        async def on_say(chunk: str) -> None:
-            for s in splitter.push(chunk):
-                if not first_audio:
-                    first_audio.append(time.perf_counter() - t0)
-                self.say_q.put_nowait((gen, s))
 
         try:
+            # Голос — только после проверки. Иначе вслух уходит выдуманный ответ,
+            # а следом отказ инструмента, и фраза звучит бессвязно.
             ans = await dialog.respond(engines.ollama, msgs, self.settings.get("llm_model"),
-                                       temperature=float(self.settings.get("llm_temperature", 0.6)),
-                                       on_say=on_say, alive=lambda: self.kill.alive(gen))
+                                       temperature=float(self.settings.get("llm_temperature", 0.5)),
+                                       alive=lambda: self.kill.alive(gen))
         except OllamaError as e:                         # модель ответила ошибкой — разовый сбой ответа
             log.warning("llm: %s", e)
             return Reply(say="Сбился на полуслове, сэр. Спросите ещё раз, пожалуйста.", intent="error",
@@ -589,11 +637,6 @@ class Session:
             engines.llm_ok = False
             engines.status["llm"] = f"ошибка: {e}"[:160]
             return Reply(say="Нейросеть не отвечает, сэр. Проверьте, запущена ли Ollama.", intent="error")
-        for s in splitter.flush():
-            self.say_q.put_nowait((gen, s))
-        if first_audio:
-            self.stats.last_latency["first_sentence"] = round(first_audio[0], 2)
-
         if not ans.ok:
             if ans.error == "прервано":
                 return Reply(silent=True, intent="cancelled")
@@ -606,11 +649,16 @@ class Session:
             result = await self.call_tool(ctx, ans.action, ans.args, origin="llm", llm_confirm=ans.confirm)
         if result and result.say:
             extra = result.say
+            if not result.ok:
+                say = extra
+            else:
+                lead = say if len(say) <= 80 and "?" not in say else ""
+                say = (lead + " " + extra).strip()
             if ans.spoken:
-                self.speak(extra)
-                return Reply(say=say + " " + extra, log=(say + "\n" + (result.log or extra)).strip(),
+                self.speak(extra if not result.ok else say)
+                return Reply(say=say, log=(say + "\n" + (result.log or extra)).strip(),
                              intent="llm-streamed", data=result.data if isinstance(result.data, dict) else None)
-            return Reply(say=(say + " " + extra).strip(), log=(say + "\n" + (result.log or extra)).strip(),
+            return Reply(say=say, log=(say + "\n" + (result.log or extra)).strip(),
                          intent="llm:" + ans.action)
         return Reply(say=say, log=say, intent="llm-streamed" if ans.spoken else "llm")
 
